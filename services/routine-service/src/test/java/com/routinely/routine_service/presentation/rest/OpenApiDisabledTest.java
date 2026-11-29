@@ -19,7 +19,7 @@ import org.springframework.test.context.ActiveProfiles;
  *
  * <p>prod로는 컨텍스트를 띄울 수 없어(실제 DB 접속값 필요) 기본값을 그대로 쓰는 test 프로파일로 본다.
  * 시크릿이 없으면 GatewayAuthFilter가 먼저 401을 내 핸들러 유무가 가려지므로 <b>유효한 시크릿을 붙인다.</b>
- * 핸들러 부재는 빈으로 직접 보고, HTTP는 "명세가 나오지 않는다"까지만 본다(상태 코드는 아래 주석).
+ * 핸들러 부재는 빈으로 직접 보고, HTTP는 404 NOT_FOUND와 명세 본문이 없는지를 본다.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
@@ -42,13 +42,14 @@ class OpenApiDisabledTest {
     }
 
     @Test
-    @DisplayName("유효한 시크릿으로 요청해도 /v3/api-docs가 명세를 돌려주지 않는다")
-    void apiDocs_withGatewaySecret_notServed() {
+    @DisplayName("유효한 시크릿으로 요청해도 /v3/api-docs는 404 NOT_FOUND이고 명세를 돌려주지 않는다")
+    void apiDocs_withGatewaySecret_respondsWith404() {
         HttpResponse<String> response = OpenApiContract.get(port, "/v3/api-docs", gatewaySecret);
 
-        // 상태 코드를 404로 못 박지 않는다. 없는 경로는 지금 GlobalExceptionHandler가 500으로 바꾼다 — #217.
-        // 그 수정이 들어오면 이 단언을 404로 좁힌다
-        assertThat(response.statusCode()).isNotEqualTo(200);
-        assertThat(response.body()).doesNotContain("\"openapi\"");
+        // 핸들러가 없으니 없는 경로와 같다 — 404 NOT_FOUND 공통 형식(#217)
+        assertThat(response.statusCode()).isEqualTo(404);
+        assertThat(response.body())
+                .contains("\"errorCode\":\"NOT_FOUND\"")
+                .doesNotContain("\"openapi\"");
     }
 }
