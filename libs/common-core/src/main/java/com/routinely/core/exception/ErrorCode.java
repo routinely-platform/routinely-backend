@@ -7,6 +7,12 @@ public enum ErrorCode {
 
     // Common
     VALIDATION_FAILED("VALIDATION_FAILED", "유효성 검사에 실패했습니다.", ErrorStatus.BAD_REQUEST),
+    // 프레임워크가 요청 단계에서 거절한 4xx — 상태 코드마다 하나(#217)
+    BAD_REQUEST("BAD_REQUEST", "잘못된 요청입니다.", ErrorStatus.BAD_REQUEST),
+    NOT_FOUND("NOT_FOUND", "요청한 경로를 찾을 수 없습니다.", ErrorStatus.NOT_FOUND),
+    METHOD_NOT_ALLOWED("METHOD_NOT_ALLOWED", "지원하지 않는 HTTP 메서드입니다.", ErrorStatus.METHOD_NOT_ALLOWED),
+    NOT_ACCEPTABLE("NOT_ACCEPTABLE", "요청한 응답 형식을 제공할 수 없습니다.", ErrorStatus.NOT_ACCEPTABLE),
+    UNSUPPORTED_MEDIA_TYPE("UNSUPPORTED_MEDIA_TYPE", "지원하지 않는 요청 형식입니다.", ErrorStatus.UNSUPPORTED_MEDIA_TYPE),
     UNAUTHORIZED("UNAUTHORIZED", "인증이 필요합니다.", ErrorStatus.UNAUTHORIZED),
     FORBIDDEN("FORBIDDEN", "접근 권한이 없습니다.", ErrorStatus.FORBIDDEN),
     INTERNAL_SERVER_ERROR("INTERNAL_SERVER_ERROR", "서버 오류가 발생했습니다.", ErrorStatus.INTERNAL_SERVER_ERROR),
