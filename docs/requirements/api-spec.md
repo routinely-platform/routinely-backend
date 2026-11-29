@@ -131,15 +131,33 @@ public class ApiResponse<T> {
 
 ### HTTP 상태코드
 
-| 코드 | 설명 |
-|---|---|
-| 200 | 성공 (조회 / 수정 / 삭제) |
-| 201 | 생성 성공 |
-| 400 | 잘못된 요청 (유효성 검사 실패) |
-| 401 | 인증 실패 (토큰 없음 / 만료) |
-| 403 | 권한 없음 |
-| 404 | 리소스 없음 |
-| 409 | 중복 / 충돌 |
+| 코드 | 설명 | 공통 errorCode (도메인 코드는 `ErrorCode`) |
+|---|---|---|
+| 200 | 성공 (조회 / 수정 / 삭제) | — |
+| 201 | 생성 성공 | — |
+| 400 | 유효성 검사 실패 | `VALIDATION_FAILED` — `@Valid` 실패일 때만 `data`에 필드 → 문구 맵 |
+| 400 | 요청 형식 오류 (깨진 JSON · 필수 헤더 · 파라미터 · 파트 누락 · 타입 오류) | `BAD_REQUEST` |
+| 401 | 인증 실패 (토큰 없음 / 만료) | `UNAUTHORIZED` |
+| 403 | 권한 없음 | `FORBIDDEN` |
+| 404 | 리소스 없음 | 도메인별 `*_NOT_FOUND` |
+| 404 | 경로 없음 | `NOT_FOUND` |
+| 405 | 지원하지 않는 메서드 (`Allow` 헤더 포함) | `METHOD_NOT_ALLOWED` |
+| 406 | 요청한 응답 형식(`Accept`)을 낼 수 없음 | `NOT_ACCEPTABLE` |
+| 409 | 중복 / 충돌 | 도메인별 |
+| 415 | 지원하지 않는 요청 형식 (`Accept` 헤더 포함) | `UNSUPPORTED_MEDIA_TYPE` |
+| 429 | 요청 한도 초과 | `TOO_MANY_REQUESTS` |
+| 500 | 예상 못 한 서버 오류 | `INTERNAL_SERVER_ERROR` |
+| 503 | 일시적으로 처리 불가 | `SERVICE_UNAVAILABLE` |
+
+- **프레임워크가 판별하는 클라이언트 요청 오류는 위의 4xx로 응답한다**(#217). 예외: 깨진 multipart(boundary 누락 등)는
+  서버 I/O 실패와 구분되지 않아 500 `INTERNAL_SERVER_ERROR`다.
+- 폴백: 공통 처리기가 받은 **프레임워크 예외(`ErrorResponse`)** 중 프레임워크 예외 매핑(400 · 404 · 405 · 406 · 415 → 위 공통 errorCode)에 없는 4xx는
+  HTTP 상태를 그대로 두고 errorCode를 `BAD_REQUEST`로 둔다. 매핑 표: `docs/conventions/exception-handling.md` "프레임워크 예외".
+  예: MVC에서 `ResponseStatusException(403)`을 던지면 403 + `BAD_REQUEST`다. 인증 · 권한 오류(`UNAUTHORIZED` · `FORBIDDEN`)는 이 경로가 아니다.
+- 위 JSON 형식은 **서비스의 공통 · 전용 예외 처리기와 인증 필터**(게이트웨이 JWT 필터 · 서비스 `GatewayAuthFilter`의 401)가 쓰는 실패 응답에
+  `Accept`와 상관없이 적용된다. `HEAD`는 본문이 없다. 게이트웨이 CORS 필터가 거부한 preflight(403)는 본문 없이 끝난다.
+- `message`: 프레임워크 오류(위 공통 errorCode)는 정해진 한국어 문구, `BusinessException`은 던질 때 지정한 문구다.
+- 처리 방식: `docs/conventions/exception-handling.md`
 
 ---
 

@@ -22,7 +22,10 @@ public enum ErrorStatus {
     UNAUTHORIZED(401),
     FORBIDDEN(403),
     NOT_FOUND(404),
+    METHOD_NOT_ALLOWED(405),
+    NOT_ACCEPTABLE(406),
     CONFLICT(409),
+    UNSUPPORTED_MEDIA_TYPE(415),
     TOO_MANY_REQUESTS(429),
     INTERNAL_SERVER_ERROR(500),
     SERVICE_UNAVAILABLE(503);
@@ -39,6 +42,9 @@ public enum ErrorStatus {
 @Getter
 public enum ErrorCode {
     VALIDATION_FAILED("VALIDATION_FAILED", "유효성 검사에 실패했습니다.", ErrorStatus.BAD_REQUEST),
+    BAD_REQUEST("BAD_REQUEST", "잘못된 요청입니다.", ErrorStatus.BAD_REQUEST),
+    NOT_FOUND("NOT_FOUND", "요청한 경로를 찾을 수 없습니다.", ErrorStatus.NOT_FOUND),
+    // ... METHOD_NOT_ALLOWED · NOT_ACCEPTABLE · UNSUPPORTED_MEDIA_TYPE (아래 "프레임워크 예외")
     CHALLENGE_NOT_FOUND("CHALLENGE_NOT_FOUND", "챌린지를 찾을 수 없습니다.", ErrorStatus.NOT_FOUND),
     CHALLENGE_ALREADY_JOINED("CHALLENGE_ALREADY_JOINED", "이미 참여한 챌린지입니다.", ErrorStatus.CONFLICT),
     // ... 서비스별 추가;
@@ -73,48 +79,67 @@ public class BusinessException extends RuntimeException {
 
 ## GlobalExceptionHandler (common-web)
 
-`@Valid` 검사 실패 시 Spring이 `MethodArgumentNotValidException`을 자동으로 던진다.
-컨트롤러에 `BindingResult` 파라미터를 선언하지 않는다.
+서블릿 서비스 5개(user · routine · challenge · chat · notification)에 `WebAutoConfiguration`으로 등록된다.
+서비스마다 `UnknownPathResponseTest`가 등록 누락을 잡는다(없는 경로 → 404 `NOT_FOUND`).
 
-```java
-@Slf4j
-@RestControllerAdvice
-public class GlobalExceptionHandler {
+### 처리 순서
 
-    @ExceptionHandler(MethodArgumentNotValidException.class)
-    public ResponseEntity<ApiResponse<?>> handleValidation(MethodArgumentNotValidException e) {
-        Map<String, String> errors = new LinkedHashMap<>();
-        for (FieldError fieldError : e.getBindingResult().getFieldErrors()) {
-            errors.put(fieldError.getField(), fieldError.getDefaultMessage());
-        }
-        log.warn("Validation failed: {}", errors);
-        return ResponseEntity.badRequest()
-                .body(ApiResponse.fail(
-                        ErrorCode.VALIDATION_FAILED.getCode(),
-                        ErrorCode.VALIDATION_FAILED.getMessage(),
-                        errors
-                ));
-    }
+`@ExceptionHandler`는 **예외 타입이 가까운 쪽**이 이긴다. 그래서 전용 핸들러가 먼저고, 나머지는 `Exception` 핸들러에 모인다.
 
-    @ExceptionHandler(BusinessException.class)
-    public ResponseEntity<ApiResponse<?>> handleBusiness(BusinessException e) {
-        ErrorCode errorCode = e.getErrorCode();
-        log.warn("Business exception: code={}, message={}", errorCode.getCode(), e.getMessage());
-        return ResponseEntity.status(errorCode.getStatus().getCode())
-                .body(ApiResponse.fail(errorCode.getCode(), e.getMessage()));
-    }
+| 예외 | 상태 | errorCode | 로그 |
+|---|:-:|---|---|
+| `MethodArgumentNotValidException` (`@Valid` 실패) | 400 | `VALIDATION_FAILED` + `data` 필드 맵 | WARN |
+| `MaxUploadSizeExceededException` | 400 (프레임워크 상태 413을 쓰지 않는다) | `FILE_SIZE_EXCEEDED` | WARN |
+| `BusinessException` | `ErrorCode`의 상태 | `ErrorCode` | WARN |
+| `HttpMessageNotReadableException` (깨진 JSON) | 400 | `BAD_REQUEST` | WARN 한 줄 |
+| `MethodArgumentTypeMismatchException` (`/routines/abc`) | 400 | `BAD_REQUEST` | WARN 한 줄 |
+| `Exception` 중 **`ErrorResponse` 4xx** | 예외가 가진 상태 | 아래 표 | WARN 한 줄 |
+| `Exception` 중 **`ErrorResponse` 5xx** | 예외가 가진 상태 | 503 → `SERVICE_UNAVAILABLE`, 그 밖 → `INTERNAL_SERVER_ERROR` | ERROR + 스택 |
+| 그 밖의 `Exception` | 500 | `INTERNAL_SERVER_ERROR` | ERROR + 스택 |
 
-    @ExceptionHandler(Exception.class)
-    public ResponseEntity<ApiResponse<?>> handleException(Exception e) {
-        log.error("Unexpected error", e);
-        return ResponseEntity.internalServerError()
-                .body(ApiResponse.fail(
-                        ErrorCode.INTERNAL_SERVER_ERROR.getCode(),
-                        ErrorCode.INTERNAL_SERVER_ERROR.getMessage()
-                ));
-    }
-}
+### 프레임워크 예외 (#217)
+
+Spring MVC 예외 대부분은 `ErrorResponse`를 구현해 자기 상태 코드와 헤더를 갖고 있다. `Exception` 핸들러는 이를 먼저 확인해
+**상태와 헤더(405 `Allow` · 415 `Accept`)는 그대로 두고 본문만 `ApiResponse.fail`로 바꾼다.**
+
+| 상태 | errorCode | 대표 예외 |
+|:-:|---|---|
+| 400 | `BAD_REQUEST` | `MissingRequestHeaderException`(`X-User-Id` 누락) · `MissingServletRequestParameterException` · `MissingServletRequestPartException` · `HandlerMethodValidationException` |
+| 404 | `NOT_FOUND` | `NoResourceFoundException`(없는 경로) · `NoHandlerFoundException` |
+| 405 | `METHOD_NOT_ALLOWED` | `HttpRequestMethodNotSupportedException` |
+| 406 | `NOT_ACCEPTABLE` | `HttpMediaTypeNotAcceptableException` |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` | `HttpMediaTypeNotSupportedException` |
+| 그 밖 4xx | `BAD_REQUEST` (폴백 — HTTP 상태는 예외의 값) | — |
+
+- `ErrorResponse`가 아닌 표준 예외는 두 개라 전용 핸들러로 둔다(`HttpMessageNotReadableException` · `MethodArgumentTypeMismatchException`).
+- **`TypeMismatchException`으로 넓히지 않는다.** 형제인 `ConversionNotSupportedException`(변환기 없음)은 서버 설정 문제라 500 · ERROR로 남아야 한다.
+- 깨진 multipart(`MultipartException`, boundary 누락 등)는 서버 I/O 실패와 구분되지 않아 500으로 둔다.
+
+### 응답 형식
+
+- 본문은 `ApiResponse.fail`이다. **프레임워크 오류의 `message`는 `ErrorCode`의 고정 문구**이고, 프레임워크 예외 문구(영어 · 내부 정보)를 내보내지 않는다 — 프론트가 `message`를 화면에 띄운다.
+  `BusinessException`은 던질 때 지정한 문구를 그대로 낸다.
+- **`Accept`와 상관없이 JSON**이다. Content-Type을 지정해 응답 협상을 건너뛴다(`Accept: image/png` 요청에도 본문이 빠지지 않는다).
+  서비스 전용 처리기(예: user-service `UserServiceExceptionHandler`)도 같은 규칙을 따른다. `HEAD` 요청은 본문이 없다.
+- `data` 필드 맵은 `@Valid` 실패에만 온다. `BusinessException`으로 던진 `VALIDATION_FAILED`에는 없다.
+
+### 프레임워크 4xx 로그 — 요청 값을 남기지 않는다
+
 ```
+WARN Client error: method=GET, pattern=/api/v1/routines/{routineId}, status=400, exception=MethodArgumentTypeMismatchException, parameter=routineId
+```
+
+- 남기는 것: 메서드 · 상태 · 예외 이름 · **매칭된 경로 패턴**(컨트롤러가 매칭됐을 때만, 아니면 `-`) · 누락되거나 변환에 실패한 헤더 · 파라미터 · 파트의 **이름**
+- 남기지 않는 것: `e.getMessage()`(깨진 JSON의 본문 조각 · 거부된 헤더 값이 실린다) · 실제 경로(경로 변수 값) · 쿼리 문자열
+- 같은 요청의 다른 기록은 MDC의 traceId로 찾는다
+- 이 규칙은 공통 처리기가 받은 **프레임워크 4xx**에 해당한다. `BusinessException`은 던질 때 지정한 메시지를 WARN에 남긴다 — 메시지에 요청 값을 넣지 않는다
+
+### 알려진 한계 — 500의 원인 스택
+
+예상 못 한 예외(500)는 ERROR와 **스택 전체**를 남긴다. 원인 예외 메시지에 요청 값이 실릴 수 있다.
+예: 파일명에 NUL 문자가 든 multipart는 500이 되고, 원인(`InvalidFileNameException`) 메시지에 요청 파일명이 남는다.
+4xx WARN의 값 제거는 이 경로에 적용되지 않는다. 이번에는 원인 메시지의 진단 정보를 보존하기로 했고(#217),
+예외 타입 · 스택 프레임은 두고 요청에서 온 값만 가리는 처리는 하지 않았다.
 
 ---
 
