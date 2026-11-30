@@ -1,6 +1,6 @@
 package com.routinely.routine_service.application.execution;
 
-import com.routinely.routine_service.domain.execution.ExecutionStatus;
+import com.routinely.routine_service.application.execution.dto.ExecutionViewStatus;
 import com.routinely.routine_service.domain.definition.RoutineDefinition;
 import com.routinely.core.schedule.ScheduleType;
 import org.junit.jupiter.api.DisplayName;
@@ -8,7 +8,6 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDate;
-import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -41,9 +40,9 @@ class ExecutionScheduleDeriverTest {
         @Test
         @DisplayName("오늘은_PENDING_과거는_MISSED_미래는_PENDING")
         void derivesEveryDay() {
-            assertThat(ExecutionScheduleDeriver.deriveStatus(t, TODAY, TODAY)).contains(ExecutionStatus.PENDING);
-            assertThat(ExecutionScheduleDeriver.deriveStatus(t, YESTERDAY, TODAY)).contains(ExecutionStatus.MISSED);
-            assertThat(ExecutionScheduleDeriver.deriveStatus(t, TOMORROW, TODAY)).contains(ExecutionStatus.PENDING);
+            assertThat(ExecutionScheduleDeriver.deriveStatus(t, TODAY, TODAY)).contains(ExecutionViewStatus.PENDING);
+            assertThat(ExecutionScheduleDeriver.deriveStatus(t, YESTERDAY, TODAY)).contains(ExecutionViewStatus.MISSED);
+            assertThat(ExecutionScheduleDeriver.deriveStatus(t, TOMORROW, TODAY)).contains(ExecutionViewStatus.PENDING);
         }
 
         @Test
@@ -64,9 +63,9 @@ class ExecutionScheduleDeriverTest {
             RoutineDefinition yest = template(ScheduleType.SPECIFIC_DAYS, maskOf(YESTERDAY), null);
             RoutineDefinition tom = template(ScheduleType.SPECIFIC_DAYS, maskOf(TOMORROW), null);
 
-            assertThat(ExecutionScheduleDeriver.deriveStatus(today, TODAY, TODAY)).contains(ExecutionStatus.PENDING);
-            assertThat(ExecutionScheduleDeriver.deriveStatus(yest, YESTERDAY, TODAY)).contains(ExecutionStatus.MISSED);
-            assertThat(ExecutionScheduleDeriver.deriveStatus(tom, TOMORROW, TODAY)).contains(ExecutionStatus.PENDING);
+            assertThat(ExecutionScheduleDeriver.deriveStatus(today, TODAY, TODAY)).contains(ExecutionViewStatus.PENDING);
+            assertThat(ExecutionScheduleDeriver.deriveStatus(yest, YESTERDAY, TODAY)).contains(ExecutionViewStatus.MISSED);
+            assertThat(ExecutionScheduleDeriver.deriveStatus(tom, TOMORROW, TODAY)).contains(ExecutionViewStatus.PENDING);
         }
 
         @Test
@@ -95,17 +94,35 @@ class ExecutionScheduleDeriverTest {
     @DisplayName("빈도형(WEEKLY_COUNT/MONTHLY_COUNT)")
     class CountTypes {
 
+        private static final ScheduleType[] COUNT_TYPES = {ScheduleType.WEEKLY_COUNT, ScheduleType.MONTHLY_COUNT};
+
         @Test
-        @DisplayName("오늘만_PENDING이고_과거미래는_표시하지않는다(결석없음)")
-        void todayPending_pastFutureOmitted() {
-            for (ScheduleType type : new ScheduleType[]{ScheduleType.WEEKLY_COUNT, ScheduleType.MONTHLY_COUNT}) {
+        @DisplayName("오늘은_PENDING_그대로다")
+        void today_pending() {
+            for (ScheduleType type : COUNT_TYPES) {
+                assertThat(ExecutionScheduleDeriver.deriveStatus(template(type, null, 3), TODAY, TODAY))
+                        .as("%s 오늘", type).contains(ExecutionViewStatus.PENDING);
+            }
+        }
+
+        @Test
+        @DisplayName("지난날은_UNRECORDED다_결석(MISSED)이아니다(#221)")
+        void past_unrecorded() {
+            for (ScheduleType type : COUNT_TYPES) {
                 RoutineDefinition t = template(type, null, 3);
-                assertThat(ExecutionScheduleDeriver.deriveStatus(t, TODAY, TODAY))
-                        .as("%s 오늘", type).contains(ExecutionStatus.PENDING);
                 assertThat(ExecutionScheduleDeriver.deriveStatus(t, YESTERDAY, TODAY))
-                        .as("%s 과거", type).isEmpty();
-                assertThat(ExecutionScheduleDeriver.deriveStatus(t, TOMORROW, TODAY))
-                        .as("%s 미래", type).isEmpty();
+                        .as("%s 어제", type).contains(ExecutionViewStatus.UNRECORDED);
+                assertThat(ExecutionScheduleDeriver.deriveStatus(t, TODAY.minusDays(30), TODAY))
+                        .as("%s 30일 전", type).contains(ExecutionViewStatus.UNRECORDED);
+            }
+        }
+
+        @Test
+        @DisplayName("미래는_표시하지않는다(진행률로만표시)")
+        void future_omitted() {
+            for (ScheduleType type : COUNT_TYPES) {
+                assertThat(ExecutionScheduleDeriver.deriveStatus(template(type, null, 3), TOMORROW, TODAY))
+                        .as("%s 내일", type).isEmpty();
             }
         }
 
@@ -118,10 +135,15 @@ class ExecutionScheduleDeriverTest {
     }
 
     @Test
-    @DisplayName("빈도형_과거미완료는_Optional_empty로_결석이아님을보인다")
-    void countType_pastIsNotMissed() {
-        Optional<ExecutionStatus> status = ExecutionScheduleDeriver.deriveStatus(
-                template(ScheduleType.MONTHLY_COUNT, null, 2), YESTERDAY, TODAY);
-        assertThat(status).isEmpty();
+    @DisplayName("UNRECORDED는_빈도형에만붙는다_DAILY·지정형의지난날은_기존결과(MISSED·없음)를유지한다")
+    void unrecordedOnlyForCountTypes() {
+        assertThat(ExecutionScheduleDeriver.deriveStatus(template(ScheduleType.DAILY, null, null), YESTERDAY, TODAY))
+                .contains(ExecutionViewStatus.MISSED);
+        assertThat(ExecutionScheduleDeriver.deriveStatus(
+                template(ScheduleType.SPECIFIC_DAYS, maskOf(YESTERDAY), null), YESTERDAY, TODAY))
+                .contains(ExecutionViewStatus.MISSED);
+        assertThat(ExecutionScheduleDeriver.deriveStatus(
+                template(ScheduleType.SPECIFIC_DAYS, maskExcluding(YESTERDAY), null), YESTERDAY, TODAY))
+                .isEmpty();
     }
 }

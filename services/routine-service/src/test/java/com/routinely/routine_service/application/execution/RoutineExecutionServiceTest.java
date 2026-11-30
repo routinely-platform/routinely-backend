@@ -1,5 +1,6 @@
 package com.routinely.routine_service.application.execution;
 
+import com.routinely.routine_service.application.execution.dto.ExecutionViewStatus;
 import com.routinely.core.exception.BusinessException;
 import com.routinely.core.exception.ErrorCode;
 import com.routinely.routine_service.application.execution.dto.CompleteExecutionCommand;
@@ -376,8 +377,8 @@ class RoutineExecutionServiceTest {
 
             assertThat(results).extracting(ExecutionResult::scheduledDate, ExecutionResult::status)
                     .containsExactly(
-                            org.assertj.core.groups.Tuple.tuple(TODAY, ExecutionStatus.PENDING),
-                            org.assertj.core.groups.Tuple.tuple(start, ExecutionStatus.COMPLETED));
+                            org.assertj.core.groups.Tuple.tuple(TODAY, ExecutionViewStatus.PENDING),
+                            org.assertj.core.groups.Tuple.tuple(start, ExecutionViewStatus.COMPLETED));
             assertThat(results.get(1).executionId()).isEqualTo(500L);
             assertThat(results.get(1).title()).isEqualTo("아침 러닝");
         }
@@ -398,7 +399,7 @@ class RoutineExecutionServiceTest {
             List<ExecutionResult> results =
                     service.getMyExecutions(USER_ID, null, ExecutionStatus.COMPLETED, start, TODAY);
 
-            assertThat(results).extracting(ExecutionResult::status).containsExactly(ExecutionStatus.COMPLETED);
+            assertThat(results).extracting(ExecutionResult::status).containsExactly(ExecutionViewStatus.COMPLETED);
         }
 
         @Test
@@ -418,7 +419,7 @@ class RoutineExecutionServiceTest {
 
             assertThat(results).extracting(ExecutionResult::scheduledDate, ExecutionResult::status)
                     .containsExactly(
-                            org.assertj.core.groups.Tuple.tuple(start, ExecutionStatus.COMPLETED));
+                            org.assertj.core.groups.Tuple.tuple(start, ExecutionViewStatus.COMPLETED));
         }
 
         @Test

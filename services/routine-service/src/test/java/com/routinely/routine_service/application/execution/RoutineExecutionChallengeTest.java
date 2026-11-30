@@ -6,6 +6,7 @@ import com.routinely.routine_service.application.event.RoutineEventPublisher;
 import com.routinely.routine_service.application.execution.dto.CompleteExecutionCommand;
 import com.routinely.routine_service.application.execution.dto.ExecutionCompleteResult;
 import com.routinely.routine_service.application.execution.dto.ExecutionResult;
+import com.routinely.routine_service.application.execution.dto.ExecutionViewStatus;
 import com.routinely.routine_service.domain.definition.RoutineDefinition;
 import com.routinely.routine_service.domain.execution.ExecutionStatus;
 import com.routinely.routine_service.domain.execution.RoutineExecution;
@@ -294,6 +295,154 @@ class RoutineExecutionChallengeTest {
             Map<LocalDate, Boolean> result = backfillableByDate(routine, TODAY, TODAY, List.of(completedOn(TODAY)));
 
             assertThat(result).containsEntry(TODAY, false);
+        }
+    }
+
+    /**
+     * #221 — 빈도형의 지난 미완료일도 UNRECORDED 행으로 내려 backfillable을 싣는다. 판정은 기존 isBackfillable 그대로다.
+     * 기준: 오늘 7/24(금), 챌린지 기간 7/1~7/31, 백필 창 3일(7/21~7/24).
+     */
+    @Nested
+    @DisplayName("빈도형 지난 날 — UNRECORDED + backfillable (#221)")
+    class FrequencyPastDays {
+
+        private static final RoutineDefinition WEEKLY =
+                RoutineDefinition.of("주 3회 운동", "EXERCISE", ScheduleType.WEEKLY_COUNT, null, 3);
+
+        private Routine weekly(Long challengeId, LocalDate started, LocalDate ended) {
+            Routine routine = Routine.forPersonal(null, USER_ID, WEEKLY, started, ended, null);
+            ReflectionTestUtils.setField(routine, "id", ROUTINE_ID);
+            if (challengeId != null) {
+                ReflectionTestUtils.setField(routine, "challengeId", challengeId);
+            }
+            return routine;
+        }
+
+        private Map<LocalDate, ExecutionResult> rowsByDate(Routine routine, LocalDate from, LocalDate to,
+                                                           List<RoutineExecution> completed) {
+            when(routineRepository.findForExecutionDerivation(USER_ID, null, from, to)).thenReturn(List.of(routine));
+            when(executionRepository.findCompletedInRange(USER_ID, null, from, to)).thenReturn(completed);
+            return service.getMyExecutions(USER_ID, null, null, from, to).stream()
+                    .collect(Collectors.toMap(ExecutionResult::scheduledDate, row -> row));
+        }
+
+        @Test
+        @DisplayName("챌린지빈도형은_창안(오늘−1~−3)UNRECORDED·true_창밖(−4부터)UNRECORDED·false")
+        void challenge_windowDecidesBackfillable() {
+            Map<LocalDate, ExecutionResult> rows = rowsByDate(weekly(CHALLENGE_ID, STARTED, ENDED),
+                    TODAY.minusDays(5), TODAY, List.of());
+
+            for (int ago = 1; ago <= 3; ago++) {
+                assertThat(rows.get(TODAY.minusDays(ago)))
+                        .as("%d일 전", ago)
+                        .satisfies(row -> {
+                            assertThat(row.status()).isEqualTo(ExecutionViewStatus.UNRECORDED);
+                            assertThat(row.backfillable()).isTrue();
+                            assertThat(row.executionId()).isNull();
+                        });
+            }
+            for (int ago = 4; ago <= 5; ago++) {
+                assertThat(rows.get(TODAY.minusDays(ago)))
+                        .as("%d일 전", ago)
+                        .satisfies(row -> {
+                            assertThat(row.status()).isEqualTo(ExecutionViewStatus.UNRECORDED);
+                            assertThat(row.backfillable()).isFalse();
+                        });
+            }
+            assertThat(rows.get(TODAY).status()).isEqualTo(ExecutionViewStatus.PENDING);
+        }
+
+        @Test
+        @DisplayName("챌린지가종료되면_창안지난날도false")
+        void challenge_ended_false() {
+            Map<LocalDate, ExecutionResult> rows = rowsByDate(weekly(CHALLENGE_ID, STARTED, TODAY.minusDays(1)),
+                    TODAY.minusDays(3), TODAY, List.of());
+
+            assertThat(rows).containsKeys(TODAY.minusDays(1), TODAY.minusDays(3));
+            assertThat(rows.values()).allSatisfy(row -> {
+                assertThat(row.status()).isEqualTo(ExecutionViewStatus.UNRECORDED);
+                assertThat(row.backfillable()).isFalse();
+            });
+        }
+
+        @Test
+        @DisplayName("중단한빈도형루틴은_지난날을파생하지않고_완료이력만false로남는다")
+        void inactive_notDerived() {
+            Routine routine = weekly(CHALLENGE_ID, STARTED, ENDED);
+            routine.deactivate();
+
+            Map<LocalDate, ExecutionResult> rows = rowsByDate(routine, TODAY.minusDays(3), TODAY,
+                    List.of(RoutineExecution.completed(ROUTINE_ID, USER_ID, TODAY.minusDays(2), LocalDateTime.now(CLOCK))));
+
+            assertThat(rows).containsOnlyKeys(TODAY.minusDays(2));
+            assertThat(rows.get(TODAY.minusDays(2)).status()).isEqualTo(ExecutionViewStatus.COMPLETED);
+            assertThat(rows.get(TODAY.minusDays(2)).backfillable()).isFalse();
+        }
+
+        @Test
+        @DisplayName("개인빈도형은_30일전도UNRECORDED·true")
+        void personal_unlimited() {
+            Map<LocalDate, ExecutionResult> rows = rowsByDate(weekly(null, TODAY.minusDays(60), null),
+                    TODAY.minusDays(30), TODAY.minusDays(1), List.of());
+
+            assertThat(rows).hasSize(30);
+            assertThat(rows.values()).allSatisfy(row -> {
+                assertThat(row.status()).isEqualTo(ExecutionViewStatus.UNRECORDED);
+                assertThat(row.backfillable()).isTrue();
+            });
+        }
+
+        @Test
+        @DisplayName("완료한날은_COMPLETED그대로고_UNRECORDED행이겹치지않는다")
+        void completedDay_staysCompleted() {
+            LocalDate done = TODAY.minusDays(2);
+            Map<LocalDate, ExecutionResult> rows = rowsByDate(weekly(CHALLENGE_ID, STARTED, ENDED),
+                    TODAY.minusDays(3), TODAY,
+                    List.of(RoutineExecution.completed(ROUTINE_ID, USER_ID, done, LocalDateTime.now(CLOCK))));
+
+            assertThat(rows).hasSize(4);
+            assertThat(rows.get(done).status()).isEqualTo(ExecutionViewStatus.COMPLETED);
+            assertThat(rows.get(done).backfillable()).isTrue();
+            assertThat(rows.get(TODAY.minusDays(3)).status()).isEqualTo(ExecutionViewStatus.UNRECORDED);
+        }
+
+        @Test
+        @DisplayName("루틴시작일이전은_창안이어도_행을만들지않고_완료도수행기간밖으로거부된다")
+        void beforeStart_notDerived() {
+            // 시작일이 오늘−2인 챌린지 빈도형을 오늘−3부터 조회한다. 오늘−3은 백필 창 안이지만 수행 기간 밖이다.
+            Routine routine = weekly(CHALLENGE_ID, TODAY.minusDays(2), ENDED);
+            givenRoutine(routine);
+
+            Map<LocalDate, ExecutionResult> rows = rowsByDate(routine, TODAY.minusDays(3), TODAY, List.of());
+
+            assertThat(rows).containsOnlyKeys(TODAY.minusDays(2), TODAY.minusDays(1), TODAY);
+            assertThatThrownBy(() -> service.completeAfterChallengeCheck(command(TODAY.minusDays(3))))
+                    .isInstanceOfSatisfying(BusinessException.class, e -> {
+                        assertThat(e.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
+                        assertThat(e.getMessage()).isEqualTo("루틴 수행 기간이 아닙니다.");
+                    });
+        }
+
+        @Test
+        @DisplayName("판정일치_조회true인날은완료가성공하고_false인지난날은EXECUTION_BACKFILL_WINDOW_EXCEEDED(400)")
+        void backfillable_matchesCompletion() {
+            // 결정 3 A — 로컬 규칙의 일치만 본다. 챌린지 ACTIVE · 활성 멤버 확인(gRPC)은 트랜잭션 밖 파사드의 몫이라
+            // 여기서는 통과한 것으로 본다. 탈퇴 멤버의 403 불일치는 #158(challenge.member.left 소비)에서 해소된다.
+            Routine routine = weekly(CHALLENGE_ID, STARTED, ENDED);
+            givenRoutine(routine);
+            Map<LocalDate, ExecutionResult> rows = rowsByDate(routine, TODAY.minusDays(6), TODAY, List.of());
+
+            assertThat(rows).hasSize(7);
+            rows.forEach((date, row) -> {
+                if (row.backfillable()) {
+                    assertThat(service.completeAfterChallengeCheck(command(date)).scheduledDate())
+                            .as("%s backfillable=true", date).isEqualTo(date);
+                } else {
+                    assertErrorCode(() -> service.completeAfterChallengeCheck(command(date)),
+                            ErrorCode.EXECUTION_BACKFILL_WINDOW_EXCEEDED);
+                }
+            });
+            assertThat(rows.values()).filteredOn(ExecutionResult::backfillable).hasSize(4);
         }
     }
 }

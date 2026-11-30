@@ -1,6 +1,5 @@
 package com.routinely.routine_service.application.execution.dto;
 
-import com.routinely.routine_service.domain.execution.ExecutionStatus;
 import com.routinely.routine_service.domain.execution.RoutineExecution;
 
 import com.routinely.routine_service.domain.feed.FeedCard;
@@ -10,7 +9,9 @@ import java.time.LocalDateTime;
 /**
  * 실행 기록 조회 결과 — 저장된 완료 기록과 파생된 미완료 상태를 하나로 표현한다(sparse, ADR-0038).
  *
- * <p>{@code executionId}는 저장된 COMPLETED 행에만 존재하고, 파생된 PENDING/MISSED에서는 null이다.
+ * <p>{@code status}는 조회 상태({@link ExecutionViewStatus})다 — 저장 상태에 빈도형 지난 미완료일의
+ * {@code UNRECORDED}를 더한 집합(#221). {@code executionId}는 저장된 COMPLETED 행에만 존재하고,
+ * 파생된 PENDING/MISSED/UNRECORDED에서는 null이다.
  * 마찬가지로 completedAt/photoUrl/memo는 완료 기록에서만 채워진다.
  *
  * <p>{@code backfillable}은 "이 날짜를 지금 인증할 수 있는가"다(#58 결정 ⑤). 미래 날짜 · 중단한 루틴은 false,
@@ -22,7 +23,7 @@ public record ExecutionResult(
         Long routineId,
         String title,
         LocalDate scheduledDate,
-        ExecutionStatus status,
+        ExecutionViewStatus status,
         LocalDateTime completedAt,
         String photoUrl,
         String memo, Long feedCardId,
@@ -40,7 +41,7 @@ public record ExecutionResult(
                 execution.getRoutineId(),
                 title,
                 execution.getScheduledDate(),
-                execution.getStatus(),
+                ExecutionViewStatus.from(execution.getStatus()),
                 execution.getCompletedAt(),
                 card == null ? null : card.getPhotoUrl(),
                 card == null ? null : card.getMemo(),
@@ -50,10 +51,10 @@ public record ExecutionResult(
     }
 
     /**
-     * 저장되지 않은 파생 상태(PENDING/MISSED)로부터 생성한다 — executionId·인증 정보는 없다.
+     * 저장되지 않은 파생 상태(PENDING/MISSED/UNRECORDED)로부터 생성한다 — executionId·인증 정보는 없다.
      */
     public static ExecutionResult derived(Long routineId, String title, LocalDate scheduledDate,
-                                          ExecutionStatus status, boolean backfillable) {
+                                          ExecutionViewStatus status, boolean backfillable) {
         return new ExecutionResult(null, routineId, title, scheduledDate, status, null, null, null, null,
                 backfillable);
     }
