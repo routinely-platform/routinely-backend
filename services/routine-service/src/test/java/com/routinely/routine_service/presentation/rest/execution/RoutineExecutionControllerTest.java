@@ -1,5 +1,6 @@
 package com.routinely.routine_service.presentation.rest.execution;
 
+import com.routinely.routine_service.application.execution.dto.ExecutionViewStatus;
 import com.routinely.core.exception.BusinessException;
 import com.routinely.core.exception.ErrorCode;
 import com.routinely.core.response.ApiResponse;
@@ -124,7 +125,7 @@ class RoutineExecutionControllerTest {
     @DisplayName("date만주면_start_end를같게해서비스에위임한다")
     void getMyExecutions_singleDate_delegates() {
         when(service.getMyExecutions(eq(1L), isNull(), isNull(), eq(TODAY), eq(TODAY)))
-                .thenReturn(List.of(ExecutionResult.derived(100L, "러닝", TODAY, ExecutionStatus.PENDING, true)));
+                .thenReturn(List.of(ExecutionResult.derived(100L, "러닝", TODAY, ExecutionViewStatus.PENDING, true)));
 
         ResponseEntity<ApiResponse<List<ExecutionResponse>>> response =
                 controller.getMyExecutions(1L, "2026-07-24", null, null, null, null);
@@ -132,6 +133,18 @@ class RoutineExecutionControllerTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody().getData()).hasSize(1);
         verify(service).getMyExecutions(1L, null, null, TODAY, TODAY);
+    }
+
+    @Test
+    @DisplayName("status필터로_UNRECORDED는받지않는다_응답전용값이라_검증예외")
+    void getMyExecutions_unrecordedFilter_throws() {
+        // #221 결정 1-c: 필터는 저장 상태 집합(PENDING · COMPLETED · MISSED)만 받는다
+        assertThatThrownBy(() -> controller.getMyExecutions(1L, "2026-07-24", null, null, null, "UNRECORDED"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
+                    assertThat(e.getMessage()).isEqualTo("status는 PENDING, COMPLETED, MISSED 중 하나여야 합니다.");
+                });
+        verify(service, never()).getMyExecutions(any(), any(), any(), any(), any());
     }
 
     @Test

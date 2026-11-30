@@ -1,12 +1,12 @@
 package com.routinely.routine_service.application.challenge;
 
+import com.routinely.routine_service.application.execution.dto.ExecutionViewStatus;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.routinely.core.schedule.ScheduleType;
 import com.routinely.jpa.config.JpaAuditingConfig;
 import com.routinely.routine_service.application.event.RoutineEventPublisherImpl;
 import com.routinely.routine_service.application.execution.ExecutionScheduleDeriver;
 import com.routinely.routine_service.application.inbox.RoutineInboxProcessor;
-import com.routinely.routine_service.domain.execution.ExecutionStatus;
 import com.routinely.routine_service.domain.execution.RoutineExecutionRepository;
 import com.routinely.routine_service.domain.inbox.InboxStatus;
 import com.routinely.routine_service.domain.inbox.RoutineInbox;
@@ -163,7 +163,7 @@ class ChallengeStartedIntegrationTest {
         Routine routine = routinesOf(5L).getFirst();
         assertThat(START.getDayOfWeek()).isEqualTo(DayOfWeek.MONDAY);
         assertThat(ExecutionScheduleDeriver.deriveStatus(routine.getDefinition(), START, START))
-                .contains(ExecutionStatus.PENDING);
+                .contains(ExecutionViewStatus.PENDING);
         assertThat(ExecutionScheduleDeriver.isCompletable(routine.getDefinition(), START.plusDays(1))).isFalse();
         assertThat(routine.hasNoEndDate()).isFalse();
     }

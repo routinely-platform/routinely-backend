@@ -12,6 +12,8 @@ import com.routinely.routine_service.domain.execution.ExecutionStatus;
 import com.routinely.routine_service.presentation.rest.execution.dto.ExecutionDto;
 import com.routinely.routine_service.presentation.rest.execution.dto.response.ExecutionCompleteResponse;
 import com.routinely.routine_service.presentation.rest.execution.dto.response.ExecutionResponse;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
 import java.io.IOException;
 import java.time.LocalDate;
@@ -103,6 +105,9 @@ public class RoutineExecutionController {
             @RequestParam(required = false) @Nullable String startDate,
             @RequestParam(required = false) @Nullable String endDate,
             @RequestParam(required = false) @Nullable String routineId,
+            // 필터는 저장 상태 집합만 받는다 — 응답에만 나오는 UNRECORDED는 400(#221 결정 1-c · 1-d)
+            @Parameter(description = "이 상태의 행만 돌려준다. UNRECORDED는 필터로 받지 않는다",
+                    schema = @Schema(implementation = ExecutionStatus.class))
             @RequestParam(required = false) @Nullable String status) {
 
         if (date != null && (startDate != null || endDate != null)) {

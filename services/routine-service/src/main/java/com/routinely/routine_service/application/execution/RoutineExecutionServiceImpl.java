@@ -6,6 +6,7 @@ import com.routinely.routine_service.application.event.RoutineEventPublisher;
 import com.routinely.routine_service.application.execution.dto.CompleteExecutionCommand;
 import com.routinely.routine_service.application.execution.dto.ExecutionCompleteResult;
 import com.routinely.routine_service.application.execution.dto.ExecutionResult;
+import com.routinely.routine_service.application.execution.dto.ExecutionViewStatus;
 import com.routinely.routine_service.domain.definition.RoutineDefinition;
 import com.routinely.routine_service.domain.execution.ExecutionStatus;
 import com.routinely.routine_service.domain.execution.RoutineExecution;
@@ -134,7 +135,9 @@ public class RoutineExecutionServiceImpl implements RoutineExecutionService {
     }
 
     /**
-     * 완료 취소 — 완료 기록을 삭제해 PENDING(파생)으로 되돌린다. 잘못 남긴 인증을 지우는 동작이라 날짜
+     * 완료 취소 — 완료 기록을 삭제한다. 그 날짜는 조회에서 다시 파생 대상이 된다 — 활성 루틴이면 스케줄에 따라
+     * PENDING · MISSED · UNRECORDED 중 하나로 보이거나 행이 없고, 중단한 루틴이면 파생하지 않으므로 행이 사라진다.
+     * 응답 상태는 그와 무관하게 PENDING 고정이다(#221 결정 1-e). 잘못 남긴 인증을 지우는 동작이라 날짜
      * 제한이 없고, 중단한 루틴이어도 허용한다. 사진 오브젝트는 커밋 후 삭제한다.
      */
     @Transactional
@@ -158,8 +161,10 @@ public class RoutineExecutionServiceImpl implements RoutineExecutionService {
     }
 
     /**
-     * 실행 기록 조회 — 저장된 완료 기록과 파생된 PENDING/MISSED를 병합해 날짜 내림차순으로 돌려준다.
-     * 중단한 루틴은 완료 이력만 보이고 파생 상태는 만들지 않는다. status가 주어지면 해당 상태만 필터한다.
+     * 실행 기록 조회 — 저장된 완료 기록과 파생된 PENDING/MISSED/UNRECORDED를 병합해 날짜 내림차순으로 돌려준다.
+     * 중단한 루틴은 완료 이력만 보이고 파생 상태는 만들지 않는다. status가 주어지면 해당 상태만 필터한다 —
+     * 필터는 저장 상태 집합(PENDING · COMPLETED · MISSED)으로만 받으므로 UNRECORDED만 골라 볼 수는 없다(#221 결정 1-c).
+     * 필터는 결과를 다 만든 뒤 적용한다(결정 2-a).
      */
     public List<ExecutionResult> getMyExecutions(Long userId, Long routineId, ExecutionStatus status,
                                                  LocalDate startDate, LocalDate endDate) {
@@ -210,7 +215,8 @@ public class RoutineExecutionServiceImpl implements RoutineExecutionService {
 
         Stream<ExecutionResult> stream = results.stream();
         if (status != null) {
-            stream = stream.filter(result -> result.status() == status);
+            ExecutionViewStatus wanted = ExecutionViewStatus.from(status);
+            stream = stream.filter(result -> result.status() == wanted);
         }
         return stream
                 .sorted(Comparator.comparing(ExecutionResult::scheduledDate).reversed()
@@ -304,6 +310,7 @@ public class RoutineExecutionServiceImpl implements RoutineExecutionService {
      * 조회 응답의 {@code backfillable} (#58 결정 ⑤) — "이 날짜를 지금 인증할 수 있는가".
      * 미래 날짜 · 중단한 루틴은 false, 챌린지 루틴은 백필 창 밖이면 false, 개인 루틴은 창 제한이 없다.
      * 수행 기간·요일은 파생 단계에서 이미 걸러져 행 자체가 없으므로 여기서 다시 보지 않는다.
+     * 빈도형의 지난 미완료일(UNRECORDED, #221)도 같은 규칙이다 — 상태와 무관하게 날짜 · 루틴만 본다.
      */
     private boolean isBackfillable(Routine routine, LocalDate date, LocalDate today) {
         if (date.isAfter(today) || !routine.isActive()) {
