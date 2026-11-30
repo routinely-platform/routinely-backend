@@ -743,14 +743,23 @@ public class ApiResponse<T> {
 > **백필 허용** — 완료·완료 취소는 아직 오지 않은 날만 아니면 수행 기간 내 어느 날짜든 가능하다.
 > 깜빡한 하루를 나중에 채우면 그 자리의 MISSED는 자동으로 사라진다.
 >
-> **중단(비활성) 루틴** — 완료 이력만 조회되고 PENDING/MISSED는 파생되지 않는다. 완료는 거부, 취소는 허용.
+> **중단(비활성) 루틴** — 완료 이력만 조회되고 PENDING/MISSED/UNRECORDED는 파생되지 않는다. 완료는 거부, 취소는 허용.
 
 #### `GET /api/v1/routine-executions` — 실행 기록 조회 (완료 + 파생 병합)
 - Auth: ✅
 - Query: `date` (YYYY-MM-DD) **또는** `startDate`+`endDate` (둘 중 하나 필수, 함께 사용 불가, 최대 366일),
 - 필드: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
-  `routineId`(선택), `status`(선택: `PENDING`/`COMPLETED`/`MISSED`)
-- `executionId`/`feedCardId`/`completedAt`/`photoUrl`/`memo`는 저장된 완료 기록에만 있고, 파생 PENDING/MISSED에서는 `null`
+  `routineId`(선택), `status`(선택: `PENDING`/`COMPLETED`/`MISSED` — `UNRECORDED`는 받지 않는다, `400 VALIDATION_FAILED`)
+- 응답 `status` (#221) — 필터보다 값이 하나 많다
+  | 값 | 뜻 | 나오는 곳 |
+  |---|---|---|
+  | `PENDING` | 수행 가능 · 예정 | 오늘(수행 가능일) · 미래 의무일 |
+  | `COMPLETED` | 완료 (저장된 행) | 완료한 날 |
+  | `MISSED` | 지난 의무일의 미완료 | `DAILY` · `SPECIFIC_DAYS` 지정 요일 |
+  | `UNRECORDED` | **기록 없음 — 결석이 아니다** | `WEEKLY_COUNT` · `MONTHLY_COUNT`의 지난 미완료일 |
+  빈도형은 지난 미완료일마다 `UNRECORDED` 행이 하나씩 온다(한 달 조회 시 루틴당 최대 31행). 인증할 수 있는지는 `backfillable`이 말한다.
+  지정형의 비수행 요일과 빈도형의 미래일은 지금처럼 행이 없다.
+- `executionId`/`feedCardId`/`completedAt`/`photoUrl`/`memo`는 저장된 완료 기록에만 있고, 파생 PENDING/MISSED/UNRECORDED에서는 `null`
 - `backfillable` (#58) — **이 날짜를 지금 인증할 수 있는가.** 프론트는 이 값으로 인증 버튼만 켜고 끄며 날짜 계산을 하지 않는다.
   기준 "오늘"은 서버 시계(`Asia/Seoul`)다.
   - 미래 날짜 · 중단한 루틴 → `false`
@@ -759,6 +768,11 @@ public class ApiResponse<T> {
   - 개인 루틴 → 창 제한 없음(수행 기간 안의 행이면 `true`)
   - `COMPLETED` 행도 같은 규칙으로 계산한다 — 취소 후 다시 인증할 수 있는지를 뜻한다.
     **완료 취소 가능 여부와는 무관하다**(취소는 날짜 제한이 없다)
+  - `UNRECORDED` 행(#221)도 같은 규칙이다 — 챌린지 빈도형은 창 안 지난 날만 `true`, 개인 빈도형은 `true`
+  - **판정 범위** — 이 값은 routine-service의 로컬 데이터로만 계산한다(원격 호출 없음). 완료 API는 그 뒤에
+    challenge-service로 챌린지 상태 · 멤버 여부를 한 번 더 확인하므로, 다음 경우 `true`여도 완료가 거부될 수 있다:
+    탈퇴한 멤버 `403 NOT_CHALLENGE_MEMBER`(`challenge.member.left` 소비 #158 전까지) · 조기 종료 `409` · 장애 `503`.
+    반대로 챌린지 종료일 다음 날 자정 직후에는 `false`인데 완료가 성공할 수 있다(종료 전이 직전의 틈)
 
 - 성공 응답: `200`
 
@@ -796,7 +810,10 @@ public class ApiResponse<T> {
 
 #### `DELETE /api/v1/routines/{routineId}/executions/{date}/complete` — 완료 취소
 - Auth: ✅
-- 날짜 제한 없이 취소 가능하며, 중단한 루틴이어도 허용한다. 완료 행을 삭제해 PENDING(파생)으로 되돌린다.
+- 날짜 제한 없이 취소 가능하며, 중단한 루틴이어도 허용한다. 완료 행을 삭제한다.
+- 응답 `status`는 날짜와 무관하게 **`PENDING` 고정**이다. 그 날이 조회에서 어떻게 보이는지는 실행 기록 조회로 확인한다(#221):
+  활성 루틴이면 스케줄에 따라 `PENDING`(오늘 · 미래 의무일) · `MISSED`(지난 의무일) · `UNRECORDED`(빈도형 지난 날)이거나
+  행이 없다(지정형 비수행 요일). **중단한 루틴이면 파생하지 않으므로 그 날짜의 행이 사라진다**
 - 필드: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
   카드 삭제 시 리액션도 CASCADE로 삭제하며, 실행 기록은 카드 삭제를 flush한 뒤 삭제한다.
   인증 사진은 카드의 `photo_object_key`를 확보한 뒤 커밋 후 삭제한다. 롤백 시 기존 사진은 유지한다.
@@ -1239,7 +1256,7 @@ data: {"notificationId":2,"type":"CHALLENGE_EVENT","title":"새 멤버가 참여
 | `routine_templates.schedule_type` | `DAILY`, `SPECIFIC_DAYS`, `WEEKLY_COUNT`, `MONTHLY_COUNT` (챌린지는 `SPECIFIC_DAYS` 불가) |
 | `routine_templates.days_of_week` / `routines.preferred_days` | 요일 비트마스크 (bit0=월 … bit6=일). API는 `["MON","TUE","WED","THU","FRI","SAT","SUN"]` 배열로 표현 |
 | `categories.code` / `routine_templates.category_code` / `challenges.category_code` | `EXERCISE`, `READING`, `STUDY`, `LANGUAGE`, `HEALTH`, `SLEEP`, `DIET`, `MEDITATION`, `SELF_IMPROVE`, `PRODUCTIVITY`, `HOBBY`, `QUIT_HABIT` |
-| `routine_executions.status` | `PENDING`, `COMPLETED`, `MISSED` |
+| `routine_executions.status` | `PENDING`, `COMPLETED`, `MISSED` (저장 값은 `COMPLETED`뿐. 조회 응답에만 `UNRECORDED`가 더 있다 — #221) |
 | `chat_rooms.room_type` | `CHALLENGE`, `DIRECT` |
 | `chat_room_members.role` | `OWNER`, `MEMBER` |
 | `chat_messages.message_type` | `TEXT`, `IMAGE`, `SYSTEM` |
