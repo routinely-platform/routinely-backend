@@ -1,5 +1,6 @@
 package com.routinely.routine_service.presentation.rest.execution;
 
+import java.io.IOException;
 import com.routinely.routine_service.application.execution.dto.ExecutionViewStatus;
 import com.routinely.core.exception.BusinessException;
 import com.routinely.core.exception.ErrorCode;
@@ -183,5 +184,28 @@ class RoutineExecutionControllerTest {
         assertThatThrownBy(() ->
                 controller.getMyExecutions(1L, null, "2026-07-25", "2026-07-24", null, null))
                 .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    @DisplayName("사진을읽지못하면_FILE_UPLOAD_FAILED와고정문구로던지고_원인을보존한다")
+    void completeExecution_unreadablePhoto_throwsFileUploadFailed() {
+        IOException cause = new IOException("stream closed");
+
+        assertThatThrownBy(() -> controller.completeExecution(1L, 100L, "2026-07-24", unreadableFile("photo", cause), null))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(ErrorCode.FILE_UPLOAD_FAILED))
+                .hasMessage("파일을 읽는 중 오류가 발생했습니다.")
+                .hasCauseReference(cause);
+        verify(completionService, never()).complete(any());
+    }
+
+    // getBytes()에서 IOException을 던지는 multipart — 비어 있지 않아야 빈 파일 검사를 지나 읽기 단계까지 간다
+    private static MockMultipartFile unreadableFile(String name, IOException cause) {
+        return new MockMultipartFile(name, "p.jpg", "image/jpeg", new byte[]{1, 2, 3}) {
+            @Override
+            public byte[] getBytes() throws IOException {
+                throw cause;
+            }
+        };
     }
 }
