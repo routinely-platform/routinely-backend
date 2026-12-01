@@ -143,8 +143,19 @@ WARN Client error: method=GET, pattern=/api/v1/routines/{routineId}, status=400,
 4xx WARN의 값 제거는 이 경로에 적용되지 않는다. 이번에는 원인 메시지의 진단 정보를 보존하기로 했고(#217),
 예외 타입 · 스택 프레임은 두고 요청에서 온 값만 가리는 처리는 하지 않았다.
 
-5xx `BusinessException`도 같은 규칙으로 ERROR + 스택을 남긴다(#224). 던지기 전에 이미 ERROR를 남기는 곳
-(gRPC Fail Closed의 `SERVICE_UNAVAILABLE` 등)은 같은 traceId로 ERROR가 두 줄 남는다. 이번에는 그대로 두었다.
+5xx `BusinessException`도 같은 규칙으로 ERROR + 스택을 남긴다(#224). 그래서 **HTTP 공통 처리기까지 오는 경로에서는
+5xx를 던지는 쪽이 로그를 남기지 않고 원인을 예외에 실어 던진다.** 던지기 전에 `log.error`를 남기면 같은 실패가 ERROR 두 줄이 된다.
+처리기를 거치지 않는 경로(Kafka 소비자 · Inbox · 스케줄러)는 이 규칙의 대상이 아니다 — 거기서 로그를 지우면 아무 기록도 남지 않는다.
+
+- gRPC Fail Closed(`RoutineServiceGrpcClient` · `ChallengeServiceGrpcClient`의 `failClosed`)는 로그 없이
+  `BusinessException(SERVICE_UNAVAILABLE, 기본 문구, 원인)`을 던진다. fallback이 받는 원인은 넷이다
+  - gRPC 오류(`StatusRuntimeException` — `UNAVAILABLE` · deadline 3초 초과 `DEADLINE_EXCEEDED` 등)
+  - 서킷 OPEN(`CallNotPermittedException`) — gRPC를 부르지 않고 바로 차단
+  - TimeLimiter 5초 초과(`TimeoutException`) — deadline보다 늦게 끊는 backstop
+  - 응답 해석 실패(`IllegalStateException`) — 챌린지 상태가 `UNSPECIFIED` 등 알 수 없는 값
+- 수행 인증은 이 예외를 안내 문구 503으로 다시 감싼다(`RoutineExecutionCompletionService`). 원인 체인이 그대로 이어진다
+- 예외: 원인 예외가 없고 진단 값을 문구에 실을 수 없을 때는 던지기 전에 남긴다. 예: `RoutineExecutionServiceImpl.ensureEndDate`는
+  `routineId` · `challengeId`를 ERROR로 남기고 500을 던진다. 이 값을 문구에 넣으면 응답으로 나가기 때문이다. 이 경우만 ERROR가 두 줄이다
 
 ---
 

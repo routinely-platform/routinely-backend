@@ -74,8 +74,10 @@ class RoutineServiceGrpcClientCircuitBreakerTest {
                 .isEqualTo(CircuitBreaker.State.OPEN);
 
         // OPEN 상태에서의 추가 호출도 차단되지만, 이번엔 gRPC를 호출하지 않고 즉시 fallback 된다.
+        // 차단 사유(CallNotPermittedException)가 원인으로 실린다
         assertThatThrownBy(() -> client.getActiveCategoryCodes())
-                .isInstanceOf(BusinessException.class);
+                .isInstanceOf(BusinessException.class)
+                .hasCauseInstanceOf(io.github.resilience4j.circuitbreaker.CallNotPermittedException.class);
 
         verify(routineStub, times(5)).listCategories(any(ListCategoriesRequest.class));
     }

@@ -6,11 +6,17 @@ import com.routinely.proto.routine.CategoryItem;
 import com.routinely.proto.routine.ListCategoriesRequest;
 import com.routinely.proto.routine.ListCategoriesResponse;
 import com.routinely.proto.routine.RoutineGrpcServiceGrpc;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import org.springframework.cloud.client.circuitbreaker.CircuitBreaker;
 import org.springframework.cloud.client.circuitbreaker.CircuitBreakerFactory;
 import org.springframework.data.redis.RedisConnectionFailureException;
@@ -149,15 +155,49 @@ class RoutineServiceGrpcClientTest {
     }
 
     @Test
-    @DisplayName("gRPC 호출 실패 시 SERVICE_UNAVAILABLE 예외를 던진다")
+    @DisplayName("gRPC 호출 실패 시 SERVICE_UNAVAILABLE 예외를 던지고 gRPC 오류를 원인으로 싣는다")
     void getActiveCategoryCodes_whenGrpcFails_throwsServiceUnavailable() {
+        StatusRuntimeException unavailable = Status.UNAVAILABLE.asRuntimeException();
         when(setOperations.members(CACHE_KEY)).thenReturn(null);
         when(routineStub.listCategories(any(ListCategoriesRequest.class)))
-                .thenThrow(Status.UNAVAILABLE.asRuntimeException());
+                .thenThrow(unavailable);
 
         assertThatThrownBy(() -> client.getActiveCategoryCodes())
                 .isInstanceOf(BusinessException.class)
                 .satisfies(e -> assertThat(((BusinessException) e).getErrorCode())
-                        .isEqualTo(ErrorCode.SERVICE_UNAVAILABLE));
+                        .isEqualTo(ErrorCode.SERVICE_UNAVAILABLE))
+                .hasMessage(ErrorCode.SERVICE_UNAVAILABLE.getMessage())
+                .hasCauseReference(unavailable);
+    }
+
+    @Test
+    @DisplayName("Fail Closed는 로그를 남기지 않는다 — ERROR는 공통 처리기가 원인과 함께 한 줄만 남긴다")
+    void getActiveCategoryCodes_whenGrpcFails_leavesNoClientLog() {
+        when(setOperations.members(CACHE_KEY)).thenReturn(null);
+        when(routineStub.listCategories(any(ListCategoriesRequest.class)))
+                .thenThrow(Status.UNAVAILABLE.asRuntimeException());
+        ListAppender<ILoggingEvent> appender = attachAppender(RoutineServiceGrpcClient.class);
+        try {
+            assertThatThrownBy(() -> client.getActiveCategoryCodes())
+                    .isInstanceOf(BusinessException.class);
+
+            assertThat(appender.list)
+                    .noneMatch(event -> event.getLevel().isGreaterOrEqual(Level.ERROR));
+        } finally {
+            detachAppender(RoutineServiceGrpcClient.class, appender);
+        }
+    }
+
+    // 클라이언트 로거에 붙여 이벤트를 모은다 — 단위 테스트라 호출이 테스트 스레드에서 끝난다
+    private static ListAppender<ILoggingEvent> attachAppender(Class<?> type) {
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        ((Logger) LoggerFactory.getLogger(type)).addAppender(appender);
+        return appender;
+    }
+
+    private static void detachAppender(Class<?> type, ListAppender<ILoggingEvent> appender) {
+        ((Logger) LoggerFactory.getLogger(type)).detachAppender(appender);
+        appender.stop();
     }
 }
