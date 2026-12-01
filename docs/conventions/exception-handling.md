@@ -90,7 +90,8 @@ public class BusinessException extends RuntimeException {
 |---|:-:|---|---|
 | `MethodArgumentNotValidException` (`@Valid` 실패) | 400 | `VALIDATION_FAILED` + `data` 필드 맵 | WARN |
 | `MaxUploadSizeExceededException` | 400 (프레임워크 상태 413을 쓰지 않는다) | `FILE_SIZE_EXCEEDED` | WARN |
-| `BusinessException` | `ErrorCode`의 상태 | `ErrorCode` | WARN |
+| `BusinessException` 중 **4xx** | `ErrorCode`의 상태 | `ErrorCode` | WARN 한 줄 |
+| `BusinessException` 중 **5xx** (`FILE_UPLOAD_FAILED` · `SERVICE_UNAVAILABLE` 등) | `ErrorCode`의 상태 | `ErrorCode` | ERROR + 스택(원인 예외 포함) (#224) |
 | `HttpMessageNotReadableException` (깨진 JSON) | 400 | `BAD_REQUEST` | WARN 한 줄 |
 | `MethodArgumentTypeMismatchException` (`/routines/abc`) | 400 | `BAD_REQUEST` | WARN 한 줄 |
 | `Exception` 중 **`ErrorResponse` 4xx** | 예외가 가진 상태 | 아래 표 | WARN 한 줄 |
@@ -118,7 +119,8 @@ Spring MVC 예외 대부분은 `ErrorResponse`를 구현해 자기 상태 코드
 ### 응답 형식
 
 - 본문은 `ApiResponse.fail`이다. **프레임워크 오류의 `message`는 `ErrorCode`의 고정 문구**이고, 프레임워크 예외 문구(영어 · 내부 정보)를 내보내지 않는다 — 프론트가 `message`를 화면에 띄운다.
-  `BusinessException`은 던질 때 지정한 문구를 그대로 낸다.
+  `BusinessException`은 던질 때 지정한 문구를 그대로 낸다(5xx도 같다 — 예: 수행 인증 503의 재인증 안내 문구).
+  그래서 **문구에 내부 값을 싣지 않는다.** 파일 저장소 실패(`S3FileStorage`)는 오브젝트 키를 빼고 `ErrorCode` 고정 문구를 쓴다. 진단은 원인 예외로 한다(#224).
 - **`Accept`와 상관없이 JSON**이다. Content-Type을 지정해 응답 협상을 건너뛴다(`Accept: image/png` 요청에도 본문이 빠지지 않는다).
   서비스 전용 처리기(예: user-service `UserServiceExceptionHandler`)도 같은 규칙을 따른다. `HEAD` 요청은 본문이 없다.
 - `data` 필드 맵은 `@Valid` 실패에만 온다. `BusinessException`으로 던진 `VALIDATION_FAILED`에는 없다.
@@ -140,6 +142,20 @@ WARN Client error: method=GET, pattern=/api/v1/routines/{routineId}, status=400,
 예: 파일명에 NUL 문자가 든 multipart는 500이 되고, 원인(`InvalidFileNameException`) 메시지에 요청 파일명이 남는다.
 4xx WARN의 값 제거는 이 경로에 적용되지 않는다. 이번에는 원인 메시지의 진단 정보를 보존하기로 했고(#217),
 예외 타입 · 스택 프레임은 두고 요청에서 온 값만 가리는 처리는 하지 않았다.
+
+5xx `BusinessException`도 같은 규칙으로 ERROR + 스택을 남긴다(#224). 그래서 **HTTP 공통 처리기까지 오는 경로에서는
+5xx를 던지는 쪽이 로그를 남기지 않고 원인을 예외에 실어 던진다.** 던지기 전에 `log.error`를 남기면 같은 실패가 ERROR 두 줄이 된다.
+처리기를 거치지 않는 경로(Kafka 소비자 · Inbox · 스케줄러)는 이 규칙의 대상이 아니다 — 거기서 로그를 지우면 아무 기록도 남지 않는다.
+
+- gRPC Fail Closed(`RoutineServiceGrpcClient` · `ChallengeServiceGrpcClient`의 `failClosed`)는 로그 없이
+  `BusinessException(SERVICE_UNAVAILABLE, 기본 문구, 원인)`을 던진다. fallback이 받는 원인은 넷이다
+  - gRPC 오류(`StatusRuntimeException` — `UNAVAILABLE` · deadline 3초 초과 `DEADLINE_EXCEEDED` 등)
+  - 서킷 OPEN(`CallNotPermittedException`) — gRPC를 부르지 않고 바로 차단
+  - TimeLimiter 5초 초과(`TimeoutException`) — deadline보다 늦게 끊는 backstop
+  - 응답 해석 실패(`IllegalStateException`) — 챌린지 상태가 `UNSPECIFIED` 등 알 수 없는 값
+- 수행 인증은 이 예외를 안내 문구 503으로 다시 감싼다(`RoutineExecutionCompletionService`). 원인 체인이 그대로 이어진다
+- 예외: 원인 예외가 없고 진단 값을 문구에 실을 수 없을 때는 던지기 전에 남긴다. 예: `RoutineExecutionServiceImpl.ensureEndDate`는
+  `routineId` · `challengeId`를 ERROR로 남기고 500을 던진다. 이 값을 문구에 넣으면 응답으로 나가기 때문이다. 이 경우만 ERROR가 두 줄이다
 
 ---
 

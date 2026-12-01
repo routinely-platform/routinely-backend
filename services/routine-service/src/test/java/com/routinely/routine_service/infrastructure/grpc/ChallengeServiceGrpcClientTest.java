@@ -9,12 +9,18 @@ import com.routinely.proto.challenge.GetChallengeContextResponse;
 import com.routinely.routine_service.application.challenge.ChallengeContext;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import org.springframework.cloud.client.circuitbreaker.CircuitBreaker;
 import org.springframework.cloud.client.circuitbreaker.CircuitBreakerFactory;
 
@@ -61,6 +67,28 @@ class ChallengeServiceGrpcClientTest {
                 .isInstanceOf(BusinessException.class)
                 .satisfies(e -> assertThat(((BusinessException) e).getErrorCode())
                         .isEqualTo(ErrorCode.SERVICE_UNAVAILABLE));
+    }
+
+    // 클라이언트 로거에 붙여 이벤트를 모은다 — 단위 테스트라 호출이 테스트 스레드에서 끝난다
+    private static ListAppender<ILoggingEvent> attachAppender(Class<?> type) {
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        ((Logger) LoggerFactory.getLogger(type)).addAppender(appender);
+        return appender;
+    }
+
+    private static void detachAppender(Class<?> type, ListAppender<ILoggingEvent> appender) {
+        ((Logger) LoggerFactory.getLogger(type)).detachAppender(appender);
+        appender.stop();
+    }
+
+    // Fail Closed는 로그를 남기지 않고 원인을 예외에 싣는다 — 공통 처리기가 원인 스택을 남길 수 있어야 한다(#224)
+    private static void assertServiceUnavailableWithCause(Runnable call, Class<? extends Throwable> causeType) {
+        assertThatThrownBy(call::run)
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SERVICE_UNAVAILABLE))
+                .hasMessage(ErrorCode.SERVICE_UNAVAILABLE.getMessage())
+                .hasCauseInstanceOf(causeType);
     }
 
     @Nested
@@ -131,12 +159,38 @@ class ChallengeServiceGrpcClientTest {
         @Test
         @DisplayName("UNAVAILABLE·deadline 초과는 SERVICE_UNAVAILABLE로 차단한다 (Fail Closed)")
         void getChallengeContext_grpcFailure_throwsServiceUnavailable() {
+            StatusRuntimeException unavailable = Status.UNAVAILABLE.asRuntimeException();
+            StatusRuntimeException deadline = Status.DEADLINE_EXCEEDED.asRuntimeException();
             when(challengeStub.getChallengeContext(any(GetChallengeContextRequest.class)))
-                    .thenThrow(Status.UNAVAILABLE.asRuntimeException())
-                    .thenThrow(Status.DEADLINE_EXCEEDED.asRuntimeException());
+                    .thenThrow(unavailable)
+                    .thenThrow(deadline);
 
-            assertServiceUnavailable(() -> client.getChallengeContext(CHALLENGE_ID, USER_ID));
-            assertServiceUnavailable(() -> client.getChallengeContext(CHALLENGE_ID, USER_ID));
+            assertThatThrownBy(() -> client.getChallengeContext(CHALLENGE_ID, USER_ID))
+                    .isInstanceOfSatisfying(BusinessException.class, e ->
+                            assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SERVICE_UNAVAILABLE))
+                    .hasMessage(ErrorCode.SERVICE_UNAVAILABLE.getMessage())
+                    .hasCauseReference(unavailable);
+            assertThatThrownBy(() -> client.getChallengeContext(CHALLENGE_ID, USER_ID))
+                    .isInstanceOfSatisfying(BusinessException.class, e ->
+                            assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SERVICE_UNAVAILABLE))
+                    .hasMessage(ErrorCode.SERVICE_UNAVAILABLE.getMessage())
+                    .hasCauseReference(deadline);
+        }
+
+        @Test
+        @DisplayName("Fail Closed는 로그를 남기지 않는다 — ERROR는 공통 처리기가 원인과 함께 한 줄만 남긴다")
+        void getChallengeContext_grpcFailure_leavesNoClientLog() {
+            when(challengeStub.getChallengeContext(any(GetChallengeContextRequest.class)))
+                    .thenThrow(Status.UNAVAILABLE.asRuntimeException());
+            ListAppender<ILoggingEvent> appender = attachAppender(ChallengeServiceGrpcClient.class);
+            try {
+                assertServiceUnavailable(() -> client.getChallengeContext(CHALLENGE_ID, USER_ID));
+
+                assertThat(appender.list)
+                        .noneMatch(event -> event.getLevel().isGreaterOrEqual(Level.ERROR));
+            } finally {
+                detachAppender(ChallengeServiceGrpcClient.class, appender);
+            }
         }
 
         @Test
@@ -145,7 +199,8 @@ class ChallengeServiceGrpcClientTest {
             when(challengeStub.getChallengeContext(any(GetChallengeContextRequest.class)))
                     .thenReturn(response(ChallengeLifecycleStatus.CHALLENGE_LIFECYCLE_STATUS_UNSPECIFIED, true));
 
-            assertServiceUnavailable(() -> client.getChallengeContext(CHALLENGE_ID, USER_ID));
+            assertServiceUnavailableWithCause(() -> client.getChallengeContext(CHALLENGE_ID, USER_ID),
+                    IllegalStateException.class);
         }
     }
 
@@ -214,7 +269,9 @@ class ChallengeServiceGrpcClientTest {
             assertThat(r4jCircuitBreaker.getState())
                     .isEqualTo(io.github.resilience4j.circuitbreaker.CircuitBreaker.State.OPEN);
 
-            assertServiceUnavailable(() -> client.getChallengeContext(CHALLENGE_ID, USER_ID));
+            // OPEN이면 gRPC를 부르지 않고 차단 사유(CallNotPermittedException)를 원인으로 싣는다
+            assertServiceUnavailableWithCause(() -> client.getChallengeContext(CHALLENGE_ID, USER_ID),
+                    io.github.resilience4j.circuitbreaker.CallNotPermittedException.class);
             verify(challengeStub, times(5)).getChallengeContext(any(GetChallengeContextRequest.class));
         }
     }

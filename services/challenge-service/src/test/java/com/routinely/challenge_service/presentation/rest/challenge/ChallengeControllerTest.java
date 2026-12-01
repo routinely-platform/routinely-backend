@@ -1,5 +1,7 @@
 package com.routinely.challenge_service.presentation.rest.challenge;
 
+import org.springframework.mock.web.MockMultipartFile;
+import java.io.IOException;
 import com.routinely.challenge_service.application.ChallengeCreationService;
 import com.routinely.challenge_service.application.ChallengeImageService;
 import com.routinely.challenge_service.application.ChallengeRankingService;
@@ -91,5 +93,28 @@ class ChallengeControllerTest {
                         assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.EMPTY_FILE));
 
         verify(challengeImageService, never()).upload(any());
+    }
+
+    @Test
+    @DisplayName("대표이미지업로드_파일을읽지못하면_FILE_UPLOAD_FAILED와고정문구로던지고_원인을보존한다")
+    void uploadChallengeImage_whenFileUnreadable_throwsFileUploadFailed() {
+        IOException cause = new IOException("stream closed");
+
+        assertThatThrownBy(() -> controller.uploadChallengeImage(1L, 10L, unreadableFile("image", cause)))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(ErrorCode.FILE_UPLOAD_FAILED))
+                .hasMessage("파일을 읽는 중 오류가 발생했습니다.")
+                .hasCauseReference(cause);
+        verify(challengeImageService, never()).upload(any());
+    }
+
+    // getBytes()에서 IOException을 던지는 multipart — 비어 있지 않아야 빈 파일 검사를 지나 읽기 단계까지 간다
+    private static MockMultipartFile unreadableFile(String name, IOException cause) {
+        return new MockMultipartFile(name, "p.jpg", "image/jpeg", new byte[]{1, 2, 3}) {
+            @Override
+            public byte[] getBytes() throws IOException {
+                throw cause;
+            }
+        };
     }
 }

@@ -169,14 +169,19 @@ class RoutineExecutionCompletionServiceTest {
         @DisplayName("challenge-service장애면_503_SERVICE_UNAVAILABLE_로차단하고_재인증안내를담는다")
         void complete_challengeServiceDown_failsClosed() {
             givenRoutine(challengeRoutine(ROUTINE_ID, CHALLENGE_ID));
-            when(challengeClient.getChallengeContext(CHALLENGE_ID, USER_ID))
-                    .thenThrow(new BusinessException(ErrorCode.SERVICE_UNAVAILABLE));
+            IllegalStateException rootCause = new IllegalStateException("grpc down");
+            BusinessException clientFailure = new BusinessException(ErrorCode.SERVICE_UNAVAILABLE,
+                    ErrorCode.SERVICE_UNAVAILABLE.getMessage(), rootCause);
+            when(challengeClient.getChallengeContext(CHALLENGE_ID, USER_ID)).thenThrow(clientFailure);
 
+            // 안내 문구로 다시 감싸도 클라이언트 예외 → gRPC 원인 체인이 끊기지 않는다(#224)
             assertThatThrownBy(() -> facade.complete(command()))
                     .isInstanceOfSatisfying(BusinessException.class, e -> {
                         assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SERVICE_UNAVAILABLE);
                         assertThat(e.getMessage()).contains("3일");
-                    });
+                    })
+                    .hasCauseReference(clientFailure)
+                    .hasRootCause(rootCause);
             verifyNotDelegated();
         }
     }

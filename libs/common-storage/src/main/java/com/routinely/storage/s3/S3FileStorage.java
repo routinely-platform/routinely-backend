@@ -49,7 +49,8 @@ public class S3FileStorage implements FileStorage {
                     RequestBody.fromInputStream(command.inputStream(), command.contentLength()));
             return new StoredFile(key, resolveUrl(key));
         } catch (SdkException e) {
-            throw new BusinessException(ErrorCode.FILE_UPLOAD_FAILED, "파일 업로드에 실패했습니다: " + key, e);
+            // 키는 응답 문구에 싣지 않는다 — 저장소 내부 구조가 클라이언트에 보인다. 진단은 원인 예외로 한다
+            throw new BusinessException(ErrorCode.FILE_UPLOAD_FAILED, ErrorCode.FILE_UPLOAD_FAILED.getMessage(), e);
         }
     }
 
@@ -64,7 +65,7 @@ public class S3FileStorage implements FileStorage {
                     .key(key)
                     .build());
         } catch (SdkException e) {
-            throw new BusinessException(ErrorCode.FILE_DELETE_FAILED, "파일 삭제에 실패했습니다: " + key, e);
+            throw new BusinessException(ErrorCode.FILE_DELETE_FAILED, ErrorCode.FILE_DELETE_FAILED.getMessage(), e);
         }
     }
 

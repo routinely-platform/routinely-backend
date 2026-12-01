@@ -67,9 +67,16 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<ApiResponse<Void>> handleBusiness(BusinessException e) {
         ErrorCode errorCode = e.getErrorCode();
-        log.warn("Business exception: code={}, message={}", errorCode.getCode(), e.getMessage());
-        return respond(HttpStatusCode.valueOf(errorCode.getStatus().getCode()), HttpHeaders.EMPTY,
-                ApiResponse.fail(errorCode.getCode(), e.getMessage()));
+        HttpStatusCode status = HttpStatusCode.valueOf(errorCode.getStatus().getCode());
+        // 5xx는 서버 쪽 실패라 원인 예외와 스택을 ERROR로 남긴다(저장소 · 외부 호출 실패 등).
+        // 4xx는 클라이언트 요청 문제라 지금처럼 WARN 한 줄만 남긴다
+        if (status.is5xxServerError()) {
+            log.error("Server business exception: status={}, code={}, message={}",
+                    status.value(), errorCode.getCode(), e.getMessage(), e);
+        } else {
+            log.warn("Business exception: code={}, message={}", errorCode.getCode(), e.getMessage());
+        }
+        return respond(status, HttpHeaders.EMPTY, ApiResponse.fail(errorCode.getCode(), e.getMessage()));
     }
 
     // 깨진 JSON 등 본문을 읽지 못함 — ErrorResponse가 아니라 상태 코드를 스스로 갖고 있지 않다

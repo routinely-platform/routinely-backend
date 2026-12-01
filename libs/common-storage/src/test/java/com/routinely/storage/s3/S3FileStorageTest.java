@@ -1,6 +1,7 @@
 package com.routinely.storage.s3;
 
 import com.routinely.core.exception.BusinessException;
+import com.routinely.core.exception.ErrorCode;
 import com.routinely.storage.FileUploadCommand;
 import com.routinely.storage.StoredFile;
 import org.junit.jupiter.api.DisplayName;
@@ -152,15 +153,33 @@ class S3FileStorageTest {
     }
 
     @Test
-    @DisplayName("upload 실패 시 SDK 예외를 cause 로 보존한다")
-    void uploadFailure_preservesCause() {
+    @DisplayName("upload 실패 시 SDK 예외를 cause 로 보존하고 문구에 오브젝트 키를 싣지 않는다")
+    void uploadFailure_preservesCauseWithoutKeyInMessage() {
         SdkClientException cause = SdkClientException.create("boom");
         when(s3Client.putObject(any(PutObjectRequest.class), any(RequestBody.class))).thenThrow(cause);
         FileUploadCommand command = command("photo.jpg");
 
         assertThatThrownBy(() -> storage.upload(command))
-                .isInstanceOf(BusinessException.class)
-                .hasCause(cause);
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(ErrorCode.FILE_UPLOAD_FAILED))
+                .hasCauseReference(cause)
+                .hasMessage(ErrorCode.FILE_UPLOAD_FAILED.getMessage())
+                .message().doesNotContain("routine-executions");
+    }
+
+    @Test
+    @DisplayName("delete 실패 시 SDK 예외를 cause 로 보존하고 문구에 오브젝트 키를 싣지 않는다")
+    void deleteFailure_preservesCauseWithoutKeyInMessage() {
+        SdkClientException cause = SdkClientException.create("boom");
+        when(s3Client.deleteObject(any(DeleteObjectRequest.class))).thenThrow(cause);
+        String key = "routine-executions/2026/07/abc.jpg";
+
+        assertThatThrownBy(() -> storage.delete(key))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(ErrorCode.FILE_DELETE_FAILED))
+                .hasCauseReference(cause)
+                .hasMessage(ErrorCode.FILE_DELETE_FAILED.getMessage())
+                .message().doesNotContain(key);
     }
 
     private static FileUploadCommand command(String filename) {

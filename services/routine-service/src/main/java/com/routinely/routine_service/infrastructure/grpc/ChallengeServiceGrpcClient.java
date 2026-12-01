@@ -7,7 +7,6 @@ import com.routinely.proto.challenge.GetChallengeContextResponse;
 import com.routinely.routine_service.application.challenge.ChallengeContext;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.cloud.client.circuitbreaker.CircuitBreakerFactory;
 import org.springframework.stereotype.Component;
 
@@ -16,7 +15,6 @@ import java.util.concurrent.TimeUnit;
 
 import static com.routinely.core.exception.ErrorCode.SERVICE_UNAVAILABLE;
 
-@Slf4j
 @Component
 public class ChallengeServiceGrpcClient {
 
@@ -73,8 +71,9 @@ public class ChallengeServiceGrpcClient {
         };
     }
 
+    // challenge-service 조회 실패 · 서킷 OPEN — 루틴 인증 차단 (Fail Closed).
+    // 여기서 로그를 남기지 않고 원인을 예외에 실어 던진다. 공통 처리기가 5xx를 ERROR + 원인 스택 한 줄로 남긴다(#224)
     private ChallengeContext failClosed(Throwable throwable) {
-        log.error("challenge-service 챌린지 컨텍스트 조회 실패 — 루틴 인증 차단 (Fail Closed)", throwable);
-        throw new BusinessException(SERVICE_UNAVAILABLE);
+        throw new BusinessException(SERVICE_UNAVAILABLE, SERVICE_UNAVAILABLE.getMessage(), throwable);
     }
 }

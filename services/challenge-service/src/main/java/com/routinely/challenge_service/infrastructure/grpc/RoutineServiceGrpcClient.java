@@ -103,8 +103,9 @@ public class RoutineServiceGrpcClient {
         }
     }
 
+    // routine-service 카테고리 조회 실패 · 서킷 OPEN — 챌린지 생성 차단 (Fail Closed).
+    // 여기서 로그를 남기지 않고 원인을 예외에 실어 던진다. 공통 처리기가 5xx를 ERROR + 원인 스택 한 줄로 남긴다(#224)
     private Set<String> failClosed(Throwable throwable) {
-        log.error("routine-service 카테고리 조회 실패 — 챌린지 생성 차단 (Fail Closed)", throwable);
-        throw new BusinessException(SERVICE_UNAVAILABLE);
+        throw new BusinessException(SERVICE_UNAVAILABLE, SERVICE_UNAVAILABLE.getMessage(), throwable);
     }
 }
