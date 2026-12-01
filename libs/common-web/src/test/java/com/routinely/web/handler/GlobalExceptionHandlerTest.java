@@ -293,6 +293,58 @@ class GlobalExceptionHandlerTest {
             assertSingleServerError("Server error: status=503, exception=AsyncRequestTimeoutException",
                     AsyncRequestTimeoutException.class);
         }
+
+        @Test
+        @DisplayName("5xx_BusinessException은_상태와본문을유지하고_ERROR로그에원인스택이붙는다")
+        void serverBusinessException_keepsResponse_withErrorLogAndCause() throws Exception {
+            mockMvc.perform(get("/test/business-server"))
+                    .andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.success").value(false))
+                    .andExpect(jsonPath("$.errorCode").value("FILE_UPLOAD_FAILED"))
+                    .andExpect(jsonPath("$.message").value(ErrorCode.FILE_UPLOAD_FAILED.getMessage()));
+
+            assertSingleServerError("Server business exception: status=500, code=FILE_UPLOAD_FAILED",
+                    BusinessException.class);
+            ILoggingEvent event = handlerEvents().getFirst();
+            assertThat(event.getFormattedMessage()).isEqualTo(
+                    "Server business exception: status=500, code=FILE_UPLOAD_FAILED, message="
+                            + ErrorCode.FILE_UPLOAD_FAILED.getMessage());
+            assertThat(event.getThrowableProxy().getCause()).isNotNull();
+            assertThat(event.getThrowableProxy().getCause().getClassName())
+                    .isEqualTo(IllegalStateException.class.getName());
+            assertThat(renderedWithCauses(event)).contains("storage down");
+        }
+
+        @Test
+        @DisplayName("5xx_BusinessException의_커스텀문구(503안내)는_응답에그대로나간다")
+        void serverBusinessException_customMessage_keptInResponse() throws Exception {
+            mockMvc.perform(get("/test/business-unavailable"))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.errorCode").value("SERVICE_UNAVAILABLE"))
+                    .andExpect(jsonPath("$.message").value("잠시 후 다시 시도해 주세요. 3일 안에 다시 인증할 수 있습니다."));
+
+            assertSingleServerError("Server business exception: status=503, code=SERVICE_UNAVAILABLE",
+                    BusinessException.class);
+            assertThat(handlerEvents().getFirst().getFormattedMessage()).isEqualTo(
+                    "Server business exception: status=503, code=SERVICE_UNAVAILABLE, "
+                            + "message=잠시 후 다시 시도해 주세요. 3일 안에 다시 인증할 수 있습니다.");
+        }
+    }
+
+    @Test
+    @DisplayName("4xx_BusinessException은_WARN한줄만남기고_스택이없다")
+    void clientBusinessException_logsSingleWarnWithoutStack() throws Exception {
+        mockMvc.perform(get("/test/business"))
+                .andExpect(status().isNotFound());
+
+        assertThat(handlerEvents()).singleElement().satisfies(event -> {
+            assertThat(event.getLevel()).isEqualTo(Level.WARN);
+            assertThat(event.getFormattedMessage()).isEqualTo(
+                    "Business exception: code=USER_NOT_FOUND, message=" + ErrorCode.USER_NOT_FOUND.getMessage());
+            assertThat(event.getThrowableProxy()).isNull();
+        });
+        assertThat(testThreadEvents())
+                .noneMatch(event -> event.getLevel().isGreaterOrEqual(Level.ERROR));
     }
 
     // 테스트 스레드에서 난 로그 이벤트만 — 다른 스레드의 출력과 섞지 않는다
@@ -377,6 +429,18 @@ class GlobalExceptionHandlerTest {
         @GetMapping("/business-custom")
         void businessCustom() {
             throw new BusinessException(ErrorCode.USER_NOT_FOUND, "user:42 를 찾을 수 없습니다.");
+        }
+
+        @GetMapping("/business-server")
+        void businessServer() {
+            throw new BusinessException(ErrorCode.FILE_UPLOAD_FAILED, ErrorCode.FILE_UPLOAD_FAILED.getMessage(),
+                    new IllegalStateException("storage down"));
+        }
+
+        @GetMapping("/business-unavailable")
+        void businessUnavailable() {
+            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE,
+                    "잠시 후 다시 시도해 주세요. 3일 안에 다시 인증할 수 있습니다.", new IllegalStateException("grpc down"));
         }
 
         @PostMapping("/validate")
