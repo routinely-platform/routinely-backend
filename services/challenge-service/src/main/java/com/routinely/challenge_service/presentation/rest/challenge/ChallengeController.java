@@ -9,12 +9,10 @@ import com.routinely.challenge_service.application.dto.ChallengeListResult;
 import com.routinely.challenge_service.application.dto.ChallengeMemberResult;
 import com.routinely.challenge_service.application.dto.ChallengeRankingResult;
 import com.routinely.challenge_service.application.dto.ChallengeResult;
-import com.routinely.challenge_service.domain.challenge.ChallengeLifecycleStatus;
-import com.routinely.challenge_service.domain.challenge.ChallengeSearchCondition;
-import com.routinely.challenge_service.domain.challenge.ChallengeSort;
-import com.routinely.challenge_service.domain.challenge.MyChallengeSearchCondition;
-import com.routinely.challenge_service.domain.challenge.MyChallengeSort;
+import com.routinely.challenge_service.presentation.rest.challenge.dto.request.ChallengeListQuery;
 import com.routinely.challenge_service.presentation.rest.challenge.dto.request.CreateChallengeRequest;
+import com.routinely.challenge_service.presentation.rest.challenge.dto.request.MyChallengeListQuery;
+import com.routinely.challenge_service.presentation.rest.challenge.dto.request.RankingQuery;
 import com.routinely.challenge_service.presentation.rest.challenge.dto.request.UpdateChallengeRequest;
 import com.routinely.challenge_service.presentation.rest.challenge.dto.response.ChallengeDetailResponse;
 import com.routinely.challenge_service.presentation.rest.challenge.dto.response.ChallengeListResponse;
@@ -25,18 +23,18 @@ import com.routinely.core.constant.HeaderConstants;
 import com.routinely.core.exception.BusinessException;
 import com.routinely.core.exception.ErrorCode;
 import com.routinely.core.response.ApiResponse;
+import com.routinely.web.query.QueryBinders;
 import jakarta.validation.Valid;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Pageable;
+import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 
 import java.io.IOException;
-import java.util.Arrays;
-import java.util.List;
-import java.util.stream.Collectors;
 
+import org.springframework.web.bind.WebDataBinder;
 import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.InitBinder;
+import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -53,15 +51,11 @@ import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.media.SchemaProperty;
 
-import static com.routinely.core.exception.ErrorCode.VALIDATION_FAILED;
 import static org.springframework.http.HttpStatus.CREATED;
 
 @RestController
 @RequestMapping("/api/v1/challenges")
 public class ChallengeController {
-
-    private static final int DEFAULT_RANKING_LIMIT = 3;
-    private static final int MAX_RANKING_LIMIT = 200;
 
     private final ChallengeService challengeService;
     private final ChallengeCreationService challengeCreationService;
@@ -99,43 +93,36 @@ public class ChallengeController {
         return ResponseEntity.ok(ApiResponse.ok("챌린지가 수정되었습니다.", ChallengeResponse.from(result)));
     }
 
+    @InitBinder("myChallengeListQuery")
+    void bindMyChallengeListQuery(WebDataBinder binder) {
+        QueryBinders.restrict(binder, MyChallengeListQuery.FIELDS);
+    }
+
+    @InitBinder("challengeListQuery")
+    void bindChallengeListQuery(WebDataBinder binder) {
+        QueryBinders.restrict(binder, ChallengeListQuery.FIELDS);
+    }
+
+    @InitBinder("rankingQuery")
+    void bindRankingQuery(WebDataBinder binder) {
+        QueryBinders.restrict(binder, RankingQuery.FIELDS);
+    }
+
     @GetMapping("/me")
     public ResponseEntity<ApiResponse<ChallengeListResponse>> getMyJoinedChallenges(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
-            @RequestParam(defaultValue = "0") String page,
-            @RequestParam(defaultValue = "20") String size,
-            @RequestParam(required = false) String keyword,
-            @RequestParam(required = false) List<String> categoryCode,
-            @RequestParam(required = false) String status,
-            @RequestParam(required = false) String sort) {
+            @Valid @ModelAttribute("myChallengeListQuery") @ParameterObject MyChallengeListQuery query) {
 
-        Pageable pageable = createPageable(page, size);
-        MyChallengeSearchCondition cond = new MyChallengeSearchCondition(
-                keyword,
-                categoryCode,
-                parseEnum(status, ChallengeLifecycleStatus.class, "status"),
-                parseEnum(sort, MyChallengeSort.class, "sort")
-        );
-        ChallengeListResult result = challengeService.getMyJoinedChallenges(userId, cond, pageable);
+        ChallengeListResult result = challengeService.getMyJoinedChallenges(userId, query.toCondition(), query.pageable());
         return ResponseEntity.ok(ApiResponse.ok("참여 중인 챌린지 목록이 조회되었습니다.", ChallengeListResponse.from(result)));
     }
 
     @GetMapping
     public ResponseEntity<ApiResponse<ChallengeListResponse>> getPublicChallenges(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
-            @RequestParam(defaultValue = "0") String page,
-            @RequestParam(defaultValue = "20") String size,
-            @RequestParam(required = false) String keyword,
-            @RequestParam(required = false) List<String> categoryCode,
-            @RequestParam(required = false) String sort) {
+            @Valid @ModelAttribute("challengeListQuery") @ParameterObject ChallengeListQuery query) {
 
-        Pageable pageable = createPageable(page, size);
-        ChallengeSearchCondition cond = new ChallengeSearchCondition(
-                keyword,
-                categoryCode,
-                parseEnum(sort, ChallengeSort.class, "sort")
-        );
-        ChallengeListResult result = challengeService.getPublicChallenges(userId, cond, pageable);
+        ChallengeListResult result = challengeService.getPublicChallenges(userId, query.toCondition(), query.pageable());
         return ResponseEntity.ok(ApiResponse.ok("공개 챌린지 목록이 조회되었습니다.", ChallengeListResponse.from(result)));
     }
 
@@ -152,10 +139,9 @@ public class ChallengeController {
     public ResponseEntity<ApiResponse<ChallengeRankingResponse>> getChallengeRanking(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @PathVariable Long id,
-            @RequestParam(defaultValue = "" + DEFAULT_RANKING_LIMIT) String limit) {
+            @Valid @ModelAttribute("rankingQuery") @ParameterObject RankingQuery query) {
 
-        int parsedLimit = parseRankingLimit(limit);
-        ChallengeRankingResult result = challengeRankingService.getRanking(id, userId, parsedLimit);
+        ChallengeRankingResult result = challengeRankingService.getRanking(id, userId, query.limitValue());
         return ResponseEntity.ok(ApiResponse.ok("챌린지 랭킹이 조회되었습니다.", ChallengeRankingResponse.from(result)));
     }
 
@@ -222,62 +208,5 @@ public class ChallengeController {
         } catch (IOException e) {
             throw new BusinessException(ErrorCode.FILE_UPLOAD_FAILED, "파일을 읽는 중 오류가 발생했습니다.", e);
         }
-    }
-
-    private Pageable createPageable(String page, String size) {
-        int parsedPage = parseInt(page, "page");
-        int parsedSize = parseInt(size, "size");
-
-        if (parsedPage < 0) {
-            throw new BusinessException(VALIDATION_FAILED, "page는 0 이상이어야 합니다.");
-        }
-        if (parsedSize < 1) {
-            throw new BusinessException(VALIDATION_FAILED, "size는 1 이상이어야 합니다.");
-        }
-        return PageRequest.of(parsedPage, parsedSize);
-    }
-
-    private int parseRankingLimit(String limit) {
-        int parsedLimit = parseInt(limit, "limit");
-        if (parsedLimit < 1) {
-            throw new BusinessException(VALIDATION_FAILED, "limit은 1 이상이어야 합니다.");
-        }
-        if (parsedLimit > MAX_RANKING_LIMIT) {
-            throw new BusinessException(VALIDATION_FAILED, "limit은 %d 이하여야 합니다.".formatted(MAX_RANKING_LIMIT));
-        }
-        return parsedLimit;
-    }
-
-    private int parseInt(String value, String parameterName) {
-        if (value == null || value.isBlank()) {
-            throw new BusinessException(VALIDATION_FAILED, "%s는 필수입니다.".formatted(parameterName));
-        }
-
-        try {
-            return Integer.parseInt(value.trim());
-        } catch (NumberFormatException e) {
-            throw new BusinessException(VALIDATION_FAILED, "%s는 숫자여야 합니다.".formatted(parameterName));
-        }
-    }
-
-    private <T extends Enum<T>> T parseEnum(String value, Class<T> enumType, String parameterName) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-
-        try {
-            return Enum.valueOf(enumType, value.trim());
-        } catch (IllegalArgumentException e) {
-            throw new BusinessException(
-                    VALIDATION_FAILED,
-                    "%s는 %s 중 하나여야 합니다.".formatted(parameterName, allowedValues(enumType))
-            );
-        }
-    }
-
-    private <T extends Enum<T>> String allowedValues(Class<T> enumType) {
-        return Arrays.stream(enumType.getEnumConstants())
-                .map(Enum::name)
-                .collect(Collectors.joining(", "));
     }
 }
