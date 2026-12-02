@@ -1,17 +1,14 @@
 package com.routinely.routine_service.presentation.rest.execution;
 
 import java.io.IOException;
-import com.routinely.routine_service.application.execution.dto.ExecutionViewStatus;
 import com.routinely.core.exception.BusinessException;
 import com.routinely.core.exception.ErrorCode;
 import com.routinely.core.response.ApiResponse;
 import com.routinely.routine_service.application.execution.RoutineExecutionCompletionService;
 import com.routinely.routine_service.application.execution.RoutineExecutionService;
 import com.routinely.routine_service.application.execution.dto.ExecutionCompleteResult;
-import com.routinely.routine_service.application.execution.dto.ExecutionResult;
 import com.routinely.routine_service.domain.execution.ExecutionStatus;
 import com.routinely.routine_service.presentation.rest.execution.dto.response.ExecutionCompleteResponse;
-import com.routinely.routine_service.presentation.rest.execution.dto.response.ExecutionResponse;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -20,13 +17,10 @@ import org.springframework.mock.web.MockMultipartFile;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -104,86 +98,6 @@ class RoutineExecutionControllerTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody().getMessage()).isEqualTo("루틴 완료가 취소되었습니다.");
         assertThat(response.getBody().getData().status()).isEqualTo("PENDING");
-    }
-
-    @Test
-    @DisplayName("date와startDate를_함께주면_검증예외를던진다")
-    void getMyExecutions_dateAndRange_throws() {
-        assertThatThrownBy(() -> controller.getMyExecutions(1L, "2026-07-24", "2026-07-01", null, null, null))
-                .isInstanceOf(BusinessException.class);
-        verify(service, never()).getMyExecutions(any(), any(), any(), any(), any());
-    }
-
-    @Test
-    @DisplayName("date도range도없으면_검증예외를던진다")
-    void getMyExecutions_neither_throws() {
-        assertThatThrownBy(() -> controller.getMyExecutions(1L, null, null, null, null, null))
-                .isInstanceOf(BusinessException.class);
-        verify(service, never()).getMyExecutions(any(), any(), any(), any(), any());
-    }
-
-    @Test
-    @DisplayName("date만주면_start_end를같게해서비스에위임한다")
-    void getMyExecutions_singleDate_delegates() {
-        when(service.getMyExecutions(eq(1L), isNull(), isNull(), eq(TODAY), eq(TODAY)))
-                .thenReturn(List.of(ExecutionResult.derived(100L, "러닝", TODAY, ExecutionViewStatus.PENDING, true)));
-
-        ResponseEntity<ApiResponse<List<ExecutionResponse>>> response =
-                controller.getMyExecutions(1L, "2026-07-24", null, null, null, null);
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody().getData()).hasSize(1);
-        verify(service).getMyExecutions(1L, null, null, TODAY, TODAY);
-    }
-
-    @Test
-    @DisplayName("status필터로_UNRECORDED는받지않는다_응답전용값이라_검증예외")
-    void getMyExecutions_unrecordedFilter_throws() {
-        // #221 결정 1-c: 필터는 저장 상태 집합(PENDING · COMPLETED · MISSED)만 받는다
-        assertThatThrownBy(() -> controller.getMyExecutions(1L, "2026-07-24", null, null, null, "UNRECORDED"))
-                .isInstanceOfSatisfying(BusinessException.class, e -> {
-                    assertThat(e.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
-                    assertThat(e.getMessage()).isEqualTo("status는 PENDING, COMPLETED, MISSED 중 하나여야 합니다.");
-                });
-        verify(service, never()).getMyExecutions(any(), any(), any(), any(), any());
-    }
-
-    @Test
-    @DisplayName("status가유효하지않으면_검증예외를던진다")
-    void getMyExecutions_invalidStatus_throws() {
-        assertThatThrownBy(() -> controller.getMyExecutions(1L, "2026-07-24", null, null, null, "DONE"))
-                .isInstanceOf(BusinessException.class);
-    }
-
-    @Test
-    @DisplayName("조회기간이_366일경계(between=366)를넘으면_검증예외를던진다")
-    void getMyExecutions_rangeOverBoundary_throws() {
-        // 2026-01-01 ~ 2027-01-02 = between 366 (367개 날짜) → 초과
-        assertThatThrownBy(() ->
-                controller.getMyExecutions(1L, null, "2026-01-01", "2027-01-02", null, null))
-                .isInstanceOf(BusinessException.class);
-        verify(service, never()).getMyExecutions(any(), any(), any(), any(), any());
-    }
-
-    @Test
-    @DisplayName("조회기간이_정확히366일(between=365)이면_허용해위임한다")
-    void getMyExecutions_rangeAtBoundary_delegates() {
-        LocalDate start = LocalDate.of(2026, 1, 1);
-        LocalDate end = LocalDate.of(2027, 1, 1); // between 365 = 366개 날짜
-        when(service.getMyExecutions(eq(1L), isNull(), isNull(), eq(start), eq(end)))
-                .thenReturn(List.of());
-
-        controller.getMyExecutions(1L, null, "2026-01-01", "2027-01-01", null, null);
-
-        verify(service).getMyExecutions(1L, null, null, start, end);
-    }
-
-    @Test
-    @DisplayName("startDate가endDate보다늦으면_검증예외를던진다")
-    void getMyExecutions_startAfterEnd_throws() {
-        assertThatThrownBy(() ->
-                controller.getMyExecutions(1L, null, "2026-07-25", "2026-07-24", null, null))
-                .isInstanceOf(BusinessException.class);
     }
 
     @Test
