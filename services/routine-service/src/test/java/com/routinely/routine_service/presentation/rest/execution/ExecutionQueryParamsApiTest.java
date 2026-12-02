@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -105,6 +106,7 @@ class ExecutionQueryParamsApiTest {
         mvc.perform(query().param("startDate", "2026-01-01").param("endDate", "2027-01-02"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.data.rangeWithinLimit").value("조회 기간은 366일을 초과할 수 없습니다."));
+        verifyNoMoreInteractions(service);
     }
 
     @Test
@@ -128,7 +130,27 @@ class ExecutionQueryParamsApiTest {
     @DisplayName("빈 date와 유효한 범위를 함께 주면 조합 오류다 — 빈 값도 파라미터가 온 것이다")
     void blankDateWithRange_rejectedAsCombination() throws Exception {
         expectRejected(query().param("date", "").param("startDate", "2026-11-01").param("endDate", "2026-11-30"),
-                "dateWithoutRange", "date는 startDate/endDate와 함께 사용할 수 없습니다.");
+                "dateWithoutRange", "date는 startDate/endDate와 함께 사용할 수 없습니다.")
+                .andExpect(jsonPath("$.data.date").value(FORMAT));
+    }
+
+    @Test
+    @DisplayName("없는 startDate만 보내면 형식 오류와 범위 누락을 함께 낸다(결정 6)")
+    void impossibleStartDateAlone_reportsBoth() throws Exception {
+        expectRejected(query().param("startDate", "2026-02-30"),
+                "startDate", "startDate는 YYYY-MM-DD 형식이어야 합니다.")
+                .andExpect(jsonPath("$.data.rangeComplete").value("date 또는 startDate와 endDate가 모두 필요합니다."))
+                .andExpect(jsonPath("$.data.length()").value(2));
+    }
+
+    @Test
+    @DisplayName("제어문자만 있는 값(%00)은 값 없음이 아니라 그 필드의 형식 오류다")
+    void controlCharacterOnly_rejectedAsFormat() throws Exception {
+        expectRejected(query().param("date", "2026-07-24").param("routineId", "\u0000"),
+                "routineId", "routineId는 숫자여야 합니다.");
+        expectRejected(query().param("startDate", "\u0000").param("endDate", "2026-07-24"),
+                "startDate", "startDate는 YYYY-MM-DD 형식이어야 합니다.")
+                .andExpect(jsonPath("$.data.rangeComplete").doesNotExist());
     }
 
     @Test

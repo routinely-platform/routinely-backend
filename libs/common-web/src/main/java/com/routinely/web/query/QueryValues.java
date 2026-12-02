@@ -22,12 +22,19 @@ public final class QueryValues {
     private QueryValues() {
     }
 
-    /** setter용 — 내용이 있으면 trim, 아니면 원문 그대로(빈 문자열 · 공백뿐 포함). */
+    /**
+     * setter용 — 내용이 있으면 trim, 아니면 원문 그대로(빈 문자열 · 공백뿐 포함).
+     *
+     * <p>{@code trim()}은 U+0020 이하를 모두 지우지만 {@code isBlank()}는 공백 문자만 본다. NUL({@code %00}) 같은 제어문자만 있는
+     * 값을 trim하면 빈 문자열이 되어 "값 없음"으로 통과하므로, trim 결과가 비면 원문을 둔다. 그러면 검증기가 변환에 실패해
+     * 직접 파싱하던 때와 같은 형식 오류를 낸다.
+     */
     public static @Nullable String normalize(@Nullable String raw) {
         if (raw == null || raw.isBlank()) {
             return raw;
         }
-        return raw.trim();
+        String trimmed = raw.trim();
+        return trimmed.isEmpty() ? raw : trimmed;
     }
 
     /**

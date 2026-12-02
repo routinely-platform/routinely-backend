@@ -68,6 +68,17 @@ class QueryParamConstraintsTest {
     }
 
     @Test
+    @DisplayName("정규화: 내용이 있으면 trim, 빈 값은 기본값, 공백뿐 · 제어문자만 있는 값은 원문 그대로")
+    void normalize_rules() {
+        assertThat(QueryValues.normalize(" 2 ")).isEqualTo("2");
+        assertThat(QueryValues.normalize("\u00005")).isEqualTo("5");
+        assertThat(QueryValues.normalize(" ")).isEqualTo(" ");
+        assertThat(QueryValues.normalize("\u0000")).isEqualTo("\u0000");
+        assertThat(QueryValues.normalize("", "0")).isEqualTo("0");
+        assertThat(QueryValues.normalize(null, "0")).isNull();
+    }
+
+    @Test
     @DisplayName("long: 오버플로는 거부, 공백뿐인 값은 값 없음")
     void long_rules() {
         Params p = new Params();

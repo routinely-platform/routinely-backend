@@ -74,17 +74,20 @@ class RoutineQueryApiTest {
     void invalidIsActive_rejected(String value) throws Exception {
         mvc.perform(query().param("isActive", value))
                 .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
                 .andExpect(jsonPath("$.message").value("유효성 검사에 실패했습니다."))
                 .andExpect(jsonPath("$.data.isActive").value("isActive는 true 또는 false여야 합니다."));
         verifyNoInteractions(routineService);
     }
 
     @ParameterizedTest(name = "challengeId={0}")
-    @ValueSource(strings = {"abc", "9223372036854775808"})
+    @ValueSource(strings = {"abc", "9223372036854775808", "\u0000"})
     @DisplayName("challengeId가 long이 아니면 거부한다")
     void invalidChallengeId_rejected(String value) throws Exception {
         mvc.perform(query().param("challengeId", value))
                 .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.message").value("유효성 검사에 실패했습니다."))
                 .andExpect(jsonPath("$.data.challengeId").value("challengeId는 숫자여야 합니다."));
         verifyNoInteractions(routineService);
     }

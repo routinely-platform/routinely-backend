@@ -117,6 +117,14 @@ class QueryBindersTest {
     }
 
     @Test
+    @DisplayName("제어문자만 있는 값(%00)은 값 없음이 아니라 형식 오류다 — trim으로 지워져도 원문을 둔다")
+    void controlCharacterOnly_rejectedAsFormat() throws Exception {
+        mvc.perform(get("/probe").param("page", "\u0000"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.page").value("page는 숫자여야 합니다."));
+    }
+
+    @Test
     @DisplayName("이름이 다른 @RequestParam 바인딩에는 제한이 걸리지 않는다")
     void otherBinding_unaffected() throws Exception {
         mvc.perform(get("/plain").param("page", "7")).andExpect(content().string("page=7"));

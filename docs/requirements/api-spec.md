@@ -332,7 +332,7 @@ public class ApiResponse<T> {
 - 필드: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
 
 > MVP: `status`는 `WAITING`으로 고정되며 쿼리 파라미터로 변경할 수 없다. 진행 중인 챌린지(ACTIVE)는 목록에 노출되지 않는다.
-> `keyword`, `categoryCode`, 정렬 옵션은 #120에서 Querydsl 동적 쿼리와 함께 구현한다.
+> `keyword`, `categoryCode`, 정렬 옵션은 #120에서 Querydsl 동적 쿼리와 함께 구현했다.
 > v2에서 리더가 `joinableUntilPercent`를 설정하면 ACTIVE 상태 챌린지도 조건부 노출된다 (`product-planning.md` 9.3.2 참고).
 
 - 성공 응답: `200`
@@ -771,13 +771,13 @@ public class ApiResponse<T> {
 - 입력 오류 — `400 VALIDATION_FAILED`, 최상위 `message`는 "유효성 검사에 실패했습니다."(#225). 걸린 오류를 모두 `data`에 담는다
   | `data` 키 | 문구 | 조건 |
   |---|---|---|
-  | `date` · `startDate` · `endDate` | "{필드}는 YYYY-MM-DD 형식이어야 합니다." | 형식이 틀리거나 없는 날짜(`2026-02-30`). **빈 `date` · 공백뿐인 `date`도 형식 오류다**(파라미터는 온 것) |
+  | `date` · `startDate` · `endDate` | "{필드}는 YYYY-MM-DD 형식이어야 합니다." | 형식이 틀리거나 없는 날짜(`2026-02-30`). **빈 `date` · 공백뿐인 `date`도 형식 오류다**(파라미터는 온 것). 공백뿐인 `startDate` · `endDate`는 미입력이다 |
   | `routineId` | "routineId는 숫자여야 합니다." | long이 아님(오버플로 포함) |
   | `status` | "status는 PENDING, COMPLETED, MISSED 중 하나여야 합니다." | 허용값 밖(대소문자 구분) |
-  | `dateWithoutRange` | "date는 startDate/endDate와 함께 사용할 수 없습니다." | `date`와 `startDate` · `endDate`가 함께 옴(빈 값도 온 것) |
+  | `dateWithoutRange` | "date는 startDate/endDate와 함께 사용할 수 없습니다." | `date`와 함께 `startDate`나 `endDate`가 **하나라도** 옴(빈 값도 온 것) |
   | `rangeComplete` | "date 또는 startDate와 endDate가 모두 필요합니다." | `date`가 없고 범위 날짜가 하나라도 없거나 공백뿐 |
-  | `rangeOrdered` | "startDate는 endDate보다 늦을 수 없습니다." | 두 날짜가 모두 올바를 때만 검사 |
-  | `rangeWithinLimit` | "조회 기간은 366일을 초과할 수 없습니다." | 두 날짜가 모두 올바를 때만 검사 |
+  | `rangeOrdered` | "startDate는 endDate보다 늦을 수 없습니다." | `date`가 없고 두 날짜가 모두 올바를 때만 검사 |
+  | `rangeWithinLimit` | "조회 기간은 366일을 초과할 수 없습니다." | `date`가 없고 두 날짜가 모두 올바를 때만 검사 |
   공백뿐인 `routineId` · `status`는 값 없음이다. 헤더 · `!` / `_` 접두사 파라미터는 읽지 않는다
 - 응답 `status` (#221) — 필터보다 값이 하나 많다
   | 값 | 뜻 | 나오는 곳 |
