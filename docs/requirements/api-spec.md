@@ -135,7 +135,7 @@ public class ApiResponse<T> {
 |---|---|---|
 | 200 | 성공 (조회 / 수정 / 삭제) | — |
 | 201 | 생성 성공 | — |
-| 400 | 유효성 검사 실패 | `VALIDATION_FAILED` — `@Valid` 실패일 때만 `data`에 필드 → 문구 맵 |
+| 400 | 유효성 검사 실패 | `VALIDATION_FAILED` — `@Valid` 실패(본문 DTO · 쿼리 DTO)일 때만 `data`에 필드 → 문구 맵. 쿼리 파라미터 오류는 `data.{파라미터명}`, 조합 오류는 `data.{조합 키}`(#225) |
 | 400 | 요청 형식 오류 (깨진 JSON · 필수 헤더 · 파라미터 · 파트 누락 · 타입 오류) | `BAD_REQUEST` |
 | 401 | 인증 실패 (토큰 없음 / 만료) | `UNAUTHORIZED` |
 | 403 | 권한 없음 | `FORBIDDEN` |
@@ -326,7 +326,9 @@ public class ApiResponse<T> {
 
 #### `GET /api/v1/challenges` — 공개 챌린지 목록 조회
 - Auth: ✅
-- Query: `page`, `size`
+- Query: `page`(기본 0), `size`(기본 20), `keyword`, `categoryCode`(반복 · `categoryCode[]` 반복), `sort`(`LATEST`/`IMMINENT`/`POPULAR`)
+  - 빈 `page` · `size`는 기본값, 앞뒤 공백은 지운다. 공백뿐인 `page` · `size`는 400. 공백뿐인 `sort`는 값 없음
+  - 헤더 · `!` / `_` 접두사 · 인덱스 형식(`categoryCode[0]`)은 읽지 않는다(#225)
 - 필드: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
 
 > MVP: `status`는 `WAITING`으로 고정되며 쿼리 파라미터로 변경할 수 없다. 진행 중인 챌린지(ACTIVE)는 목록에 노출되지 않는다.
@@ -335,14 +337,23 @@ public class ApiResponse<T> {
 
 - 성공 응답: `200`
 
+**Error** — `400 VALIDATION_FAILED`, 문구는 `data.{파라미터명}`(#225)
+- `data.page` — "page는 숫자여야 합니다." · "page는 0 이상이어야 합니다." · "page는 필수입니다."(공백뿐)
+- `data.size` — "size는 숫자여야 합니다." · "size는 1 이상이어야 합니다." · "size는 필수입니다."
+- `data.sort` — "sort는 LATEST, IMMINENT, POPULAR 중 하나여야 합니다."
+
 ---
 
 #### `GET /api/v1/challenges/me` — 내 챌린지 목록
 - Auth: ✅
-- Query: `page`, `size`
+- Query: 공개 목록과 같다(`page` · `size` · `keyword` · `categoryCode`) + `status`(`WAITING`/`ACTIVE`/`ENDED`), `sort`(내 챌린지 정렬)
 - 필드: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
 
 - 성공 응답: `200` — 위와 동일한 페이징 구조
+
+**Error** — `400 VALIDATION_FAILED`
+- `data.page` · `data.size` — 공개 목록과 같다 / `data.status` — "status는 WAITING, ACTIVE, ENDED 중 하나여야 합니다." / `data.sort` — 허용값 목록 문구
+- `status=ENDED&sort=END_IMMINENT` — 조회 규칙이라 서비스가 거부한다. 문구 "종료 임박순은 종료된 챌린지와 함께 조회할 수 없습니다."는 **최상위 `message`**이고 `data`가 없다(#219에서 문서화)
 <!-- TODO: 후속 이슈 - status 필터, myStatus(ACTIVE/LEFT) 필드 추가 필요 -->
 
 ---
@@ -508,7 +519,11 @@ public class ApiResponse<T> {
 - #61: 응답의 achievementRate를 정수 acceptedCount로 교체한다.
 - 필드: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
 
+- Query: `limit`(기본 3, 1~200). 빈 값은 기본값
 - 성공 응답: `200` — 전체 순위(`rankings`)와 내 순위(`myRanking`), 멤버 수(`totalMembers`)
+
+**Error** — `400 VALIDATION_FAILED`, `data.limit`(#225)
+- "limit는 숫자여야 합니다." · "limit은 1 이상이어야 합니다." · "limit은 200 이하여야 합니다." · "limit는 필수입니다."(공백뿐)
 
 ---
 
@@ -651,7 +666,10 @@ public class ApiResponse<T> {
 - 성공 응답: `200`
 
 **Error**
-- `400 VALIDATION_FAILED` — `isActive`가 true/false가 아님 / `challengeId`가 숫자가 아님
+- `400 VALIDATION_FAILED` — 문구는 `data.{파라미터명}`(#225)
+  - `data.isActive` — "isActive는 true 또는 false여야 합니다."(대소문자 무시, `yes` · `1`은 거부)
+  - `data.challengeId` — "challengeId는 숫자여야 합니다."
+  - 공백뿐인 값은 값 없음(필터 없음)으로 본다
 
 > 구현 이슈: #56
 
@@ -750,6 +768,17 @@ public class ApiResponse<T> {
 - Query: `date` (YYYY-MM-DD) **또는** `startDate`+`endDate` (둘 중 하나 필수, 함께 사용 불가, 최대 366일),
 - 필드: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
   `routineId`(선택), `status`(선택: `PENDING`/`COMPLETED`/`MISSED` — `UNRECORDED`는 받지 않는다, `400 VALIDATION_FAILED`)
+- 입력 오류 — `400 VALIDATION_FAILED`, 최상위 `message`는 "유효성 검사에 실패했습니다."(#225). 걸린 오류를 모두 `data`에 담는다
+  | `data` 키 | 문구 | 조건 |
+  |---|---|---|
+  | `date` · `startDate` · `endDate` | "{필드}는 YYYY-MM-DD 형식이어야 합니다." | 형식이 틀리거나 없는 날짜(`2026-02-30`). **빈 `date` · 공백뿐인 `date`도 형식 오류다**(파라미터는 온 것) |
+  | `routineId` | "routineId는 숫자여야 합니다." | long이 아님(오버플로 포함) |
+  | `status` | "status는 PENDING, COMPLETED, MISSED 중 하나여야 합니다." | 허용값 밖(대소문자 구분) |
+  | `dateWithoutRange` | "date는 startDate/endDate와 함께 사용할 수 없습니다." | `date`와 `startDate` · `endDate`가 함께 옴(빈 값도 온 것) |
+  | `rangeComplete` | "date 또는 startDate와 endDate가 모두 필요합니다." | `date`가 없고 범위 날짜가 하나라도 없거나 공백뿐 |
+  | `rangeOrdered` | "startDate는 endDate보다 늦을 수 없습니다." | 두 날짜가 모두 올바를 때만 검사 |
+  | `rangeWithinLimit` | "조회 기간은 366일을 초과할 수 없습니다." | 두 날짜가 모두 올바를 때만 검사 |
+  공백뿐인 `routineId` · `status`는 값 없음이다. 헤더 · `!` / `_` 접두사 파라미터는 읽지 않는다
 - 응답 `status` (#221) — 필터보다 값이 하나 많다
   | 값 | 뜻 | 나오는 곳 |
   |---|---|---|

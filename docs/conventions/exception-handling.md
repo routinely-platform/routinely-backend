@@ -88,7 +88,7 @@ public class BusinessException extends RuntimeException {
 
 | 예외 | 상태 | errorCode | 로그 |
 |---|:-:|---|---|
-| `MethodArgumentNotValidException` (`@Valid` 실패) | 400 | `VALIDATION_FAILED` + `data` 필드 맵 | WARN |
+| `MethodArgumentNotValidException` (`@Valid` 실패 — 본문 DTO · 쿼리 DTO) | 400 | `VALIDATION_FAILED` + `data` 필드 맵 | WARN |
 | `MaxUploadSizeExceededException` | 400 (프레임워크 상태 413을 쓰지 않는다) | `FILE_SIZE_EXCEEDED` | WARN |
 | `BusinessException` 중 **4xx** | `ErrorCode`의 상태 | `ErrorCode` | WARN 한 줄 |
 | `BusinessException` 중 **5xx** (`FILE_UPLOAD_FAILED` · `SERVICE_UNAVAILABLE` 등) | `ErrorCode`의 상태 | `ErrorCode` | ERROR + 스택(원인 예외 포함) (#224) |
@@ -124,6 +124,8 @@ Spring MVC 예외 대부분은 `ErrorResponse`를 구현해 자기 상태 코드
 - **`Accept`와 상관없이 JSON**이다. Content-Type을 지정해 응답 협상을 건너뛴다(`Accept: image/png` 요청에도 본문이 빠지지 않는다).
   서비스 전용 처리기(예: user-service `UserServiceExceptionHandler`)도 같은 규칙을 따른다. `HEAD` 요청은 본문이 없다.
 - `data` 필드 맵은 `@Valid` 실패에만 온다. `BusinessException`으로 던진 `VALIDATION_FAILED`에는 없다.
+  쿼리 파라미터도 쿼리 DTO(`@Valid @ModelAttribute`)로 검사하므로 오류가 `data.{파라미터명}`에 온다(#225). 여러 값에 걸친 조합 오류는 `data.{@AssertTrue 프로퍼티명}`이다
+- **같은 필드의 오류가 둘이면 마지막 것만 남는다**(`LinkedHashMap.put`). 그래서 필드 하나에는 문구 하나를 내는 제약만 건다 — 쿼리 DTO의 `@IntParam` 등이 형식 · 범위 · 공백을 한 번에 본다
 
 ### 프레임워크 4xx 로그 — 요청 값을 남기지 않는다
 
@@ -177,7 +179,7 @@ WARN Client error: method=GET, pattern=/api/v1/routines/{routineId}, status=400,
 
 ```
 클라이언트 요청
-    └── Controller (@RequestBody @Valid — BindingResult 없음)
+    └── Controller (@RequestBody @Valid · @Valid @ModelAttribute 쿼리 DTO — BindingResult 없음)
           └── MethodArgumentNotValidException 자동 발생
                 └── GlobalExceptionHandler → 400 응답
 ```

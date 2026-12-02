@@ -237,6 +237,7 @@ ApiResponse.fail("CHALLENGE_NOT_FOUND", "...")
 - `userId`는 항상 `@RequestHeader("X-User-Id")`로 받는다. **JWT를 재파싱하지 않는다** (Gateway가 이미 검증).
 - **`BindingResult` 파라미터를 선언하지 않는다** — 없어야 Spring이 `MethodArgumentNotValidException`을 던진다.
 - 반환 타입은 `ResponseEntity<ApiResponse<T>>`. → `docs/conventions/controller.md`
+- 쿼리 파라미터는 `@Valid @ModelAttribute` 쿼리 DTO로 받는다. 컨트롤러에서 직접 파싱하지 않는다. → `docs/conventions/controller.md`
 
 ### Lombok 레이어별 조합
 
