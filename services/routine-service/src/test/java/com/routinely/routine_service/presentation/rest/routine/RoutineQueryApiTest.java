@@ -81,7 +81,7 @@ class RoutineQueryApiTest {
     }
 
     @ParameterizedTest(name = "challengeId={0}")
-    @ValueSource(strings = {"abc", "9223372036854775808", "\u0000"})
+    @ValueSource(strings = {"abc", "9223372036854775808", "\u0000", "\u0000\u3000"})
     @DisplayName("challengeId가 long이 아니면 거부한다")
     void invalidChallengeId_rejected(String value) throws Exception {
         mvc.perform(query().param("challengeId", value))

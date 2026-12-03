@@ -74,8 +74,19 @@ class QueryParamConstraintsTest {
         assertThat(QueryValues.normalize("\u00005")).isEqualTo("5");
         assertThat(QueryValues.normalize(" ")).isEqualTo(" ");
         assertThat(QueryValues.normalize("\u0000")).isEqualTo("\u0000");
+        assertThat(QueryValues.normalize("\u0000\u3000")).isEqualTo("\u0000\u3000");
         assertThat(QueryValues.normalize("", "0")).isEqualTo("0");
         assertThat(QueryValues.normalize(null, "0")).isNull();
+    }
+
+    @ParameterizedTest(name = "[{index}] {0}")
+    @ValueSource(strings = {"", " ", "\t", "\u0000", "\u0001", "\u3000", "\u0000\u3000", "\u3000\u0000",
+            "\u0000 \u3000", "\u00005", " 5 ", "\u30005", "5"})
+    @DisplayName("불변식: 정규화는 값 없음 판정과 변환에 쓰는 trim 값을 바꾸지 않는다(직접 파싱하던 때와 같은 판정)")
+    void normalize_preservesAbsenceAndTrimmedValue(String raw) {
+        String normalized = QueryValues.normalize(raw);
+        assertThat(QueryValues.isAbsent(normalized)).isEqualTo(QueryValues.isAbsent(raw));
+        assertThat(normalized.trim()).isEqualTo(raw.trim());
     }
 
     @Test

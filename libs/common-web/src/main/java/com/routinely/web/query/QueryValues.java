@@ -25,16 +25,18 @@ public final class QueryValues {
     /**
      * setter용 — 내용이 있으면 trim, 아니면 원문 그대로(빈 문자열 · 공백뿐 포함).
      *
-     * <p>{@code trim()}은 U+0020 이하를 모두 지우지만 {@code isBlank()}는 공백 문자만 본다. NUL({@code %00}) 같은 제어문자만 있는
-     * 값을 trim하면 빈 문자열이 되어 "값 없음"으로 통과하므로, trim 결과가 비면 원문을 둔다. 그러면 검증기가 변환에 실패해
-     * 직접 파싱하던 때와 같은 형식 오류를 낸다.
+     * <p><b>불변식 — trim이 "값 없음" 판정({@link #isAbsent})을 바꾸지 않는다.</b> {@code trim()}은 U+0020 이하만 지우고
+     * {@code isBlank()}는 유니코드 공백 문자를 본다. 그래서 NUL({@code %00})만 있는 값은 trim하면 빈 문자열이 되고,
+     * NUL 뒤에 전각 공백이 붙은 값({@code %00%E3%80%80})은 trim하면 공백뿐인 값이 된다. 둘 다 "값 없음"으로 통과하면
+     * 직접 파싱하던 때 400이던 입력을 받게 된다. 그래서 trim 결과가 공백뿐이면 원문을 둔다 — 검증기가 변환에 실패해
+     * 같은 형식 오류를 낸다. 변환({@code toXxx})은 다시 trim하므로 파싱하는 값도 직접 파싱하던 때와 같다.
      */
     public static @Nullable String normalize(@Nullable String raw) {
         if (raw == null || raw.isBlank()) {
             return raw;
         }
         String trimmed = raw.trim();
-        return trimmed.isEmpty() ? raw : trimmed;
+        return trimmed.isBlank() ? raw : trimmed;
     }
 
     /**

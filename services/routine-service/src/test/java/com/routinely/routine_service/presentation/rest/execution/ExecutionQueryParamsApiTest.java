@@ -148,9 +148,11 @@ class ExecutionQueryParamsApiTest {
     void controlCharacterOnly_rejectedAsFormat() throws Exception {
         expectRejected(query().param("date", "2026-07-24").param("routineId", "\u0000"),
                 "routineId", "routineId는 숫자여야 합니다.");
-        expectRejected(query().param("startDate", "\u0000").param("endDate", "2026-07-24"),
-                "startDate", "startDate는 YYYY-MM-DD 형식이어야 합니다.")
-                .andExpect(jsonPath("$.data.rangeComplete").doesNotExist());
+        for (String value : new String[] {"\u0000", "\u0000\u3000"}) {
+            expectRejected(query().param("startDate", value).param("endDate", "2026-07-24"),
+                    "startDate", "startDate는 YYYY-MM-DD 형식이어야 합니다.")
+                    .andExpect(jsonPath("$.data.rangeComplete").doesNotExist());
+        }
     }
 
     @Test

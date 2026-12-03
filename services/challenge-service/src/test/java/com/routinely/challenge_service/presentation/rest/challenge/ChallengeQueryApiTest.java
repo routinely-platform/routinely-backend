@@ -232,9 +232,9 @@ class ChallengeQueryApiTest {
     }
 
     @Test
-    @DisplayName("랭킹도 헤더 · 접두사 파라미터를 읽지 않는다")
+    @DisplayName("랭킹도 헤더 · 접두사 · 인덱스 형식 파라미터를 읽지 않는다")
     void ranking_headersAndPrefixes_ignored() throws Exception {
-        mvc.perform(ranking().header("Limit", "5").param("!limit", "4").param("_limit", "1"))
+        mvc.perform(ranking().header("Limit", "5").param("!limit", "4").param("_limit", "1").param("limit[0]", "5"))
                 .andExpect(status().isOk());
         verify(challengeRankingService).getRanking(10L, 100L, 3);
     }
@@ -243,6 +243,7 @@ class ChallengeQueryApiTest {
     @DisplayName("제어문자만 있는 limit(%00)은 필수 오류가 아니라 숫자 오류다")
     void controlCharacterLimit_rejectedAsFormat() throws Exception {
         expectRejected(ranking().param("limit", "\u0000"), "limit", "limit는 숫자여야 합니다.");
+        expectRejected(ranking().param("limit", "\u0000\u3000"), "limit", "limit는 숫자여야 합니다.");
     }
 
     // ── 범위 밖: 서비스의 조회 규칙은 지금 응답 그대로 ──

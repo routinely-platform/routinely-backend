@@ -771,7 +771,7 @@ public class ApiResponse<T> {
 - 입력 오류 — `400 VALIDATION_FAILED`, 최상위 `message`는 "유효성 검사에 실패했습니다."(#225). 걸린 오류를 모두 `data`에 담는다
   | `data` 키 | 문구 | 조건 |
   |---|---|---|
-  | `date` · `startDate` · `endDate` | "{필드}는 YYYY-MM-DD 형식이어야 합니다." | 형식이 틀리거나 없는 날짜(`2026-02-30`). **빈 `date` · 공백뿐인 `date`도 형식 오류다**(파라미터는 온 것). 공백뿐인 `startDate` · `endDate`는 미입력이다 |
+  | `date` · `startDate` · `endDate` | "{필드}는 YYYY-MM-DD 형식이어야 합니다." | 형식이 틀리거나 없는 날짜(`2026-02-30`). **빈 `date` · 공백뿐인 `date`도 형식 오류다**(파라미터는 온 것). 공백뿐인 `startDate` · `endDate`는 범위 완성 검사(`rangeComplete`)에서는 미입력으로 본다(`date`와의 충돌 판정에서는 온 것이다) |
   | `routineId` | "routineId는 숫자여야 합니다." | long이 아님(오버플로 포함) |
   | `status` | "status는 PENDING, COMPLETED, MISSED 중 하나여야 합니다." | 허용값 밖(대소문자 구분) |
   | `dateWithoutRange` | "date는 startDate/endDate와 함께 사용할 수 없습니다." | `date`와 함께 `startDate`나 `endDate`가 **하나라도** 옴(빈 값도 온 것) |

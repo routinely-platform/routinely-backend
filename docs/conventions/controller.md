@@ -146,7 +146,7 @@ public class RankingQuery {
 - 값 규칙(`QueryValues.normalize`) — null(파라미터 없음)은 값 없음. 빈 문자열은 기본값이 있으면 기본값(`@RequestParam(defaultValue)`와 같다). 내용이 있으면 trim
   - 공백뿐인 값은 기본값이 있는 필드에서는 400("page는 필수입니다."), 없는 필드에서는 값 없음
   - 예외: `@DateParam(blankInvalid = true)`인 필드(실행 기록 `date`)는 빈 값 · 공백뿐인 값도 형식 오류다 — 파라미터가 왔는지로 조합을 판단하기 때문이다
-  - trim 결과가 비면(NUL `%00` 같은 제어문자만 있는 값) 원문을 둔다. `trim()`은 U+0020 이하를 모두 지우지만 `isBlank()`는 공백 문자만 보므로, 그대로 trim하면 잘못된 값이 "값 없음"으로 통과한다
+  - trim 결과가 공백뿐이면 원문을 둔다 — **trim이 "값 없음" 판정을 바꾸지 않는다.** `trim()`은 U+0020 이하만 지우고 `isBlank()`는 유니코드 공백을 보므로, NUL만 있는 값(`%00`)이나 NUL + 전각 공백(`%00%E3%80%80`)을 그대로 trim하면 잘못된 값이 "값 없음"으로 통과한다. 이 불변식은 `QueryParamConstraintsTest`가 고정한다
 - 여러 값에 걸친 규칙은 `@AssertTrue` 메서드로 둔다. 키(프로퍼티명)가 응답에 나가므로 뜻이 드러나게 짓는다(`dateWithoutRange` · `rangeComplete`). 형식이 틀린 값은 비교에서 빼서 NPE와 같은 원인의 중복 오류를 막는다
 - `@InitBinder`의 이름을 빠뜨리면 모든 바인딩(`@RequestParam` 변환 포함)에 걸린다. 엔드포인트마다 "헤더 · `!` 접두사 무시" 회귀 테스트를 둔다
 - 테스트는 `@WebMvcTest`로 한다. 바인딩과 검증이 HTTP 계층에서 일어나 컨트롤러 메서드를 직접 부르면 검사되지 않는다
