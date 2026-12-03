@@ -81,7 +81,9 @@ class QueryParamConstraintsTest {
 
     @ParameterizedTest(name = "[{index}] {0}")
     @ValueSource(strings = {"", " ", "\t", "\u0000", "\u0001", "\u3000", "\u0000\u3000", "\u3000\u0000",
-            "\u0000 \u3000", "\u00005", " 5 ", "\u30005", "5"})
+            "\u0000 \u3000", "\u00005", " 5 ", "\u30005", "5",
+            // isWhitespace()가 false인 공백 — isBlank()가 공백으로 보지 않는 경계
+            "\u00A0", "\u0000\u00A0", "\u0000\u2007", "\u0000\u202F5"})
     @DisplayName("불변식: 정규화는 값 없음 판정과 변환에 쓰는 trim 값을 바꾸지 않는다(직접 파싱하던 때와 같은 판정)")
     void normalize_preservesAbsenceAndTrimmedValue(String raw) {
         String normalized = QueryValues.normalize(raw);
