@@ -34,6 +34,7 @@ dependencies {
 	testImplementation 'org.testcontainers:testcontainers-jdbc'
 	testImplementation 'org.testcontainers:testcontainers-postgresql'
 	testImplementation 'org.springframework.boot:spring-boot-data-jpa-test'
+	testImplementation 'org.springframework.boot:spring-boot-webmvc-test'   // 쿼리 파라미터 HTTP 계약(#225)
 	testImplementation 'org.springframework.boot:spring-boot-starter-kafka-test'
 	testImplementation 'org.springframework.grpc:spring-grpc-test'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
