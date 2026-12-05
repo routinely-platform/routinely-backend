@@ -14,6 +14,8 @@ import com.routinely.routine_service.presentation.rest.execution.dto.response.Ex
 import com.routinely.routine_service.presentation.rest.execution.dto.response.ExecutionResponse;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.ParameterizedTest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockMultipartFile;
@@ -30,6 +32,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @DisplayName("RoutineExecutionController")
@@ -104,6 +107,34 @@ class RoutineExecutionControllerTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody().getMessage()).isEqualTo("루틴 완료가 취소되었습니다.");
         assertThat(response.getBody().getData().status()).isEqualTo("PENDING");
+    }
+
+    @ParameterizedTest(name = "date=\"{0}\" → {1}")
+    @CsvSource(delimiter = '|', value = {
+            "' '|date는 필수입니다.",
+            "2026-02-30|date는 YYYY-MM-DD 형식이어야 합니다."})
+    @DisplayName("완료_경로변수date가_공백뿐이면_필수문구_없는날짜면_형식문구이고_서비스를호출하지않는다")
+    void completeExecution_invalidDate_message(String date, String message) {
+        assertThatThrownBy(() -> controller.completeExecution(1L, 100L, date, null, null))
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
+                    assertThat(e.getMessage()).isEqualTo(message);
+                });
+        verify(completionService, never()).complete(any());
+    }
+
+    @ParameterizedTest(name = "date=\"{0}\" → {1}")
+    @CsvSource(delimiter = '|', value = {
+            "' '|date는 필수입니다.",
+            "2026-02-30|date는 YYYY-MM-DD 형식이어야 합니다."})
+    @DisplayName("완료취소_경로변수date가_공백뿐이면_필수문구_없는날짜면_형식문구이고_서비스를호출하지않는다")
+    void cancelExecution_invalidDate_message(String date, String message) {
+        assertThatThrownBy(() -> controller.cancelExecutionComplete(1L, 100L, date))
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
+                    assertThat(e.getMessage()).isEqualTo(message);
+                });
+        verifyNoInteractions(service);
     }
 
     @Test

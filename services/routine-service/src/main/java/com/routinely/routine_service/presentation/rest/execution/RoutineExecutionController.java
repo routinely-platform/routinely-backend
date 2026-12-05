@@ -17,11 +17,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
 import java.io.IOException;
 import java.time.LocalDate;
-import java.time.format.DateTimeParseException;
-import java.time.temporal.ChronoUnit;
-import java.util.Arrays;
 import java.util.List;
-import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -44,8 +40,6 @@ import static com.routinely.core.exception.ErrorCode.VALIDATION_FAILED;
  */
 @RestController
 public class RoutineExecutionController {
-
-    private static final long MAX_QUERY_RANGE_DAYS = 366;
 
     private final RoutineExecutionCompletionService completionService;
     private final RoutineExecutionService routineExecutionService;
@@ -110,46 +104,19 @@ public class RoutineExecutionController {
                     schema = @Schema(implementation = ExecutionStatus.class))
             @RequestParam(required = false) @Nullable String status) {
 
-        if (date != null && (startDate != null || endDate != null)) {
-            throw new BusinessException(VALIDATION_FAILED, "date는 startDate/endDate와 함께 사용할 수 없습니다.");
-        }
-
-        LocalDate start;
-        LocalDate end;
-        if (date != null) {
-            start = parseDate(date, "date");
-            end = start;
-        } else {
-            start = parseDate(startDate, "startDate");
-            end = parseDate(endDate, "endDate");
-            if (start == null || end == null) {
-                throw new BusinessException(VALIDATION_FAILED, "date 또는 startDate와 endDate가 모두 필요합니다.");
-            }
-        }
-        validateRange(start, end);
+        ExecutionQueryParser.Query query = ExecutionQueryParser.parse(date, startDate, endDate, routineId, status);
 
         List<ExecutionResponse> response = routineExecutionService.getMyExecutions(
                         userId,
-                        parseLong(routineId),
-                        parseStatus(status),
-                        start,
-                        end)
+                        query.routineId(),
+                        query.status(),
+                        query.startDate(),
+                        query.endDate())
                 .stream()
                 .map(ExecutionResponse::from)
                 .toList();
 
         return ResponseEntity.ok(ApiResponse.ok("루틴 실행 기록이 조회되었습니다.", response));
-    }
-
-    private void validateRange(LocalDate start, LocalDate end) {
-        if (start.isAfter(end)) {
-            throw new BusinessException(VALIDATION_FAILED, "startDate는 endDate보다 늦을 수 없습니다.");
-        }
-        // 날짜를 start/end 포함으로 전개하므로 최대 366개 날짜 = between 0~365. between이 366 이상이면 초과.
-        if (ChronoUnit.DAYS.between(start, end) >= MAX_QUERY_RANGE_DAYS) {
-            throw new BusinessException(VALIDATION_FAILED,
-                    "조회 기간은 %d일을 초과할 수 없습니다.".formatted(MAX_QUERY_RANGE_DAYS));
-        }
     }
 
     private CompleteExecutionCommand toCommand(Long routineId, Long userId, LocalDate scheduledDate,
@@ -178,47 +145,10 @@ public class RoutineExecutionController {
     }
 
     private LocalDate parseRequiredDate(String value) {
-        LocalDate parsed = parseDate(value, "date");
+        LocalDate parsed = ExecutionQueryParser.parseDate(value, "date");
         if (parsed == null) {
             throw new BusinessException(VALIDATION_FAILED, "date는 필수입니다.");
         }
         return parsed;
-    }
-
-    private @Nullable LocalDate parseDate(@Nullable String value, String parameterName) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        try {
-            return LocalDate.parse(value.trim());
-        } catch (DateTimeParseException e) {
-            throw new BusinessException(VALIDATION_FAILED,
-                    "%s는 YYYY-MM-DD 형식이어야 합니다.".formatted(parameterName));
-        }
-    }
-
-    private @Nullable Long parseLong(@Nullable String value) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        try {
-            return Long.parseLong(value.trim());
-        } catch (NumberFormatException e) {
-            throw new BusinessException(VALIDATION_FAILED, "routineId는 숫자여야 합니다.");
-        }
-    }
-
-    private @Nullable ExecutionStatus parseStatus(@Nullable String value) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        try {
-            return ExecutionStatus.valueOf(value.trim());
-        } catch (IllegalArgumentException e) {
-            String allowed = Arrays.stream(ExecutionStatus.values())
-                    .map(Enum::name)
-                    .collect(Collectors.joining(", "));
-            throw new BusinessException(VALIDATION_FAILED, "status는 %s 중 하나여야 합니다.".formatted(allowed));
-        }
     }
 }
