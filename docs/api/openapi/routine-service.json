@@ -1,6 +1,28 @@
 {
   "components" : {
     "schemas" : {
+      "ApiErrorResponse" : {
+        "description" : "오류 응답 본문(ApiResponse.fail). 모든 오류가 같은 형식이다",
+        "properties" : {
+          "data" : {
+            "description" : "선택. 본문 필드 검증 실패(VALIDATION_FAILED)는 필드 → 문구 맵, NICKNAME_CHANGE_COOLDOWN_ACTIVE는 쿨다운 정보. 그 밖의 오류에는 없다"
+          },
+          "errorCode" : {
+            "description" : "분기 기준. ErrorCode 이름",
+            "type" : "string"
+          },
+          "message" : {
+            "description" : "표시용 문구. 같은 errorCode라도 상황마다 다를 수 있다",
+            "type" : "string"
+          },
+          "success" : {
+            "description" : "항상 false",
+            "type" : "boolean"
+          }
+        },
+        "required" : [ "errorCode", "message", "success" ],
+        "type" : "object"
+      },
       "ApiResponseBulkCompleteResponse" : {
         "properties" : {
           "data" : {
@@ -549,7 +571,7 @@
     }
   },
   "info" : {
-    "description" : "게이트웨이 Swagger UI(/swagger-ui.html)에서 호출한다. 보호 API는 로그인 응답의 accessToken을 Authorize에 넣는다.",
+    "description" : "게이트웨이 Swagger UI(/swagger-ui.html)에서 호출한다. 보호 API는 로그인 응답의 accessToken을 Authorize에 넣는다.\n\n## 오류 응답\n- 모든 오류 본문은 `ApiErrorResponse` 형식이다. **분기는 `errorCode`로 한다.** `message`는 상황별 문구라 예시(`ErrorCode` 기본 문구)와 다를 수 있다.\n- API마다 그 API에서 나는 오류만 적는다 — 보호 API의 401, 본문 · 경로 변수 · 쿼리의 400, API별 도메인 오류.\n- 400 `VALIDATION_FAILED`는 두 모양이다. 본문 필드 검증 실패는 `data`에 필드 → 문구 맵, 쿼리 · 경로 값 · 업무 규칙 위반은 최상위 `message` 하나다.\n\n### 모든 API 공통 — API마다 적지 않는다\n| 상태 | errorCode | 언제 |\n|---|---|---|\n| 429 | `TOO_MANY_REQUESTS` | 게이트웨이 Rate Limit 초과. `Retry-After` 헤더 |\n| 503 | `SERVICE_UNAVAILABLE` | 게이트웨이 서킷 OPEN · 타임아웃 · Rate Limit 저장소 장애 |\n| 500 | `INTERNAL_SERVER_ERROR` | 예상하지 못한 서버 오류 |\n| 404 · 405 | `NOT_FOUND` · `METHOD_NOT_ALLOWED` | 없는 경로 · 메서드 |\n| 406 | `NOT_ACCEPTABLE` | `Accept`로 JSON을 받을 수 없다 |\n| 415 | `UNSUPPORTED_MEDIA_TYPE` | 본문 · 파일 API에 다른 `Content-Type` |\n\n**게이트웨이를 거치면 5xx가 바뀐다.** 이 명세의 5xx는 서비스가 내는 응답이다. 게이트웨이는 서비스의 500 · 503을 `503 SERVICE_UNAVAILABLE`(기본 문구)로 바꿔 돌려준다. 4xx는 그대로다.\n\n상태 코드 정책: 백엔드 저장소 `docs/requirements/api-spec.md` \"HTTP 상태코드\".\n",
     "title" : "routine-service API",
     "version" : "v1"
   },
@@ -568,6 +590,27 @@
               }
             },
             "description" : "OK"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "UNAUTHORIZED" : {
+                    "description" : "게이트웨이 인증 실패 — Authorization 토큰 없음 · 만료 · 위조",
+                    "summary" : "UNAUTHORIZED",
+                    "value" : {
+                      "errorCode" : "UNAUTHORIZED",
+                      "message" : "인증이 필요합니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "인증 실패"
           }
         },
         "tags" : [ "category-controller" ]
@@ -624,6 +667,48 @@
               }
             },
             "description" : "OK"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "VALIDATION_FAILED" : {
+                    "description" : "- date와 startDate · endDate를 함께 보냈다\n- 날짜가 YYYY-MM-DD가 아니다\n- 기간이 완결되지 않았거나(date 또는 startDate · endDate 둘 다 필요), 순서가 거꾸로거나, 366일을 넘는다\n- routineId가 숫자가 아니거나 status가 허용 값이 아니다",
+                    "summary" : "VALIDATION_FAILED — 요청 값 · 규칙 위반(최상위 message)",
+                    "value" : {
+                      "errorCode" : "VALIDATION_FAILED",
+                      "message" : "유효성 검사에 실패했습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "잘못된 요청"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "UNAUTHORIZED" : {
+                    "description" : "게이트웨이 인증 실패 — Authorization 토큰 없음 · 만료 · 위조",
+                    "summary" : "UNAUTHORIZED",
+                    "value" : {
+                      "errorCode" : "UNAUTHORIZED",
+                      "message" : "인증이 필요합니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "인증 실패"
           }
         },
         "tags" : [ "routine-execution-controller" ]
@@ -652,6 +737,186 @@
               }
             },
             "description" : "OK"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "BAD_REQUEST" : {
+                    "description" : "본문이 JSON으로 읽히지 않거나 필드 타입이 맞지 않는다",
+                    "summary" : "BAD_REQUEST",
+                    "value" : {
+                      "errorCode" : "BAD_REQUEST",
+                      "message" : "잘못된 요청입니다.",
+                      "success" : false
+                    }
+                  },
+                  "EXECUTION_BACKFILL_WINDOW_EXCEEDED" : {
+                    "description" : "챌린지 루틴의 지난 날짜가 백필 기간을 넘었다",
+                    "summary" : "EXECUTION_BACKFILL_WINDOW_EXCEEDED",
+                    "value" : {
+                      "errorCode" : "EXECUTION_BACKFILL_WINDOW_EXCEEDED",
+                      "message" : "챌린지 루틴은 지난 3일까지만 인증할 수 있습니다.",
+                      "success" : false
+                    }
+                  },
+                  "VALIDATION_FAILED" : {
+                    "description" : "- 아직 오지 않은 날짜\n- 중단한 루틴\n- 루틴 수행 기간 밖의 날짜\n- 수행 요일이 아니다",
+                    "summary" : "VALIDATION_FAILED — 요청 값 · 규칙 위반(최상위 message)",
+                    "value" : {
+                      "errorCode" : "VALIDATION_FAILED",
+                      "message" : "유효성 검사에 실패했습니다.",
+                      "success" : false
+                    }
+                  },
+                  "VALIDATION_FAILED_FIELDS" : {
+                    "summary" : "VALIDATION_FAILED — 본문 필드 검증 실패(data에 필드별 문구)",
+                    "value" : {
+                      "data" : {
+                        "{field}" : "{검증 문구}"
+                      },
+                      "errorCode" : "VALIDATION_FAILED",
+                      "message" : "유효성 검사에 실패했습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "잘못된 요청. 본문 필드 검증 실패 예시만 data에 필드 → 문구 맵이 있다"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "UNAUTHORIZED" : {
+                    "description" : "게이트웨이 인증 실패 — Authorization 토큰 없음 · 만료 · 위조",
+                    "summary" : "UNAUTHORIZED",
+                    "value" : {
+                      "errorCode" : "UNAUTHORIZED",
+                      "message" : "인증이 필요합니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "인증 실패"
+          },
+          "403" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "NOT_CHALLENGE_MEMBER" : {
+                    "description" : "챌린지에서 나갔거나 강퇴됐다",
+                    "summary" : "NOT_CHALLENGE_MEMBER",
+                    "value" : {
+                      "errorCode" : "NOT_CHALLENGE_MEMBER",
+                      "message" : "챌린지 멤버가 아닙니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "권한 없음"
+          },
+          "404" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "CHALLENGE_NOT_FOUND" : {
+                    "description" : "챌린지 루틴이 가리키는 챌린지가 없다",
+                    "summary" : "CHALLENGE_NOT_FOUND",
+                    "value" : {
+                      "errorCode" : "CHALLENGE_NOT_FOUND",
+                      "message" : "챌린지를 찾을 수 없습니다.",
+                      "success" : false
+                    }
+                  },
+                  "ROUTINE_NOT_FOUND" : {
+                    "description" : "없거나 본인의 루틴이 아니다",
+                    "summary" : "ROUTINE_NOT_FOUND",
+                    "value" : {
+                      "errorCode" : "ROUTINE_NOT_FOUND",
+                      "message" : "루틴을 찾을 수 없습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "대상 없음"
+          },
+          "409" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "CHALLENGE_ALREADY_ENDED" : {
+                    "summary" : "CHALLENGE_ALREADY_ENDED",
+                    "value" : {
+                      "errorCode" : "CHALLENGE_ALREADY_ENDED",
+                      "message" : "이미 종료된 챌린지입니다.",
+                      "success" : false
+                    }
+                  },
+                  "CHALLENGE_NOT_STARTED" : {
+                    "summary" : "CHALLENGE_NOT_STARTED",
+                    "value" : {
+                      "errorCode" : "CHALLENGE_NOT_STARTED",
+                      "message" : "아직 시작되지 않은 챌린지입니다.",
+                      "success" : false
+                    }
+                  },
+                  "EXECUTION_ALREADY_COMPLETED" : {
+                    "description" : "그 날짜에 이미 완료했다. 동시 요청 경합 포함",
+                    "summary" : "EXECUTION_ALREADY_COMPLETED",
+                    "value" : {
+                      "errorCode" : "EXECUTION_ALREADY_COMPLETED",
+                      "message" : "이미 완료된 수행 기록입니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "현재 상태와 충돌"
+          },
+          "503" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "SERVICE_UNAVAILABLE" : {
+                    "description" : "챌린지 루틴인데 challenge-service에 확인할 수 없다(Fail Closed). 실제 문구는 다시 인증할 수 있는 기간을 알려 준다",
+                    "summary" : "SERVICE_UNAVAILABLE",
+                    "value" : {
+                      "errorCode" : "SERVICE_UNAVAILABLE",
+                      "message" : "일시적인 서버 문제로 요청을 처리할 수 없습니다. 잠시 후 다시 시도해주세요.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "일시적으로 처리할 수 없음"
           }
         },
         "tags" : [ "routine-execution-controller" ]
@@ -678,6 +943,27 @@
               }
             },
             "description" : "OK"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "UNAUTHORIZED" : {
+                    "description" : "게이트웨이 인증 실패 — Authorization 토큰 없음 · 만료 · 위조",
+                    "summary" : "UNAUTHORIZED",
+                    "value" : {
+                      "errorCode" : "UNAUTHORIZED",
+                      "message" : "인증이 필요합니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "인증 실패"
           }
         },
         "tags" : [ "routine-template-controller" ]
@@ -704,6 +990,68 @@
               }
             },
             "description" : "Created"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "BAD_REQUEST" : {
+                    "description" : "본문이 JSON으로 읽히지 않거나 필드 타입이 맞지 않는다",
+                    "summary" : "BAD_REQUEST",
+                    "value" : {
+                      "errorCode" : "BAD_REQUEST",
+                      "message" : "잘못된 요청입니다.",
+                      "success" : false
+                    }
+                  },
+                  "VALIDATION_FAILED" : {
+                    "description" : "없거나 비활성인 카테고리 코드",
+                    "summary" : "VALIDATION_FAILED — 요청 값 · 규칙 위반(최상위 message)",
+                    "value" : {
+                      "errorCode" : "VALIDATION_FAILED",
+                      "message" : "유효성 검사에 실패했습니다.",
+                      "success" : false
+                    }
+                  },
+                  "VALIDATION_FAILED_FIELDS" : {
+                    "summary" : "VALIDATION_FAILED — 본문 필드 검증 실패(data에 필드별 문구)",
+                    "value" : {
+                      "data" : {
+                        "{field}" : "{검증 문구}"
+                      },
+                      "errorCode" : "VALIDATION_FAILED",
+                      "message" : "유효성 검사에 실패했습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "잘못된 요청. 본문 필드 검증 실패 예시만 data에 필드 → 문구 맵이 있다"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "UNAUTHORIZED" : {
+                    "description" : "게이트웨이 인증 실패 — Authorization 토큰 없음 · 만료 · 위조",
+                    "summary" : "UNAUTHORIZED",
+                    "value" : {
+                      "errorCode" : "UNAUTHORIZED",
+                      "message" : "인증이 필요합니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "인증 실패"
           }
         },
         "tags" : [ "routine-template-controller" ]
@@ -731,6 +1079,90 @@
               }
             },
             "description" : "OK"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "BAD_REQUEST" : {
+                    "description" : "경로 변수 · 쿼리 값의 타입이 맞지 않는다(예: 숫자 자리에 문자)",
+                    "summary" : "BAD_REQUEST",
+                    "value" : {
+                      "errorCode" : "BAD_REQUEST",
+                      "message" : "잘못된 요청입니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "잘못된 요청"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "UNAUTHORIZED" : {
+                    "description" : "게이트웨이 인증 실패 — Authorization 토큰 없음 · 만료 · 위조",
+                    "summary" : "UNAUTHORIZED",
+                    "value" : {
+                      "errorCode" : "UNAUTHORIZED",
+                      "message" : "인증이 필요합니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "인증 실패"
+          },
+          "403" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "FORBIDDEN" : {
+                    "description" : "본인의 템플릿이 아니다",
+                    "summary" : "FORBIDDEN",
+                    "value" : {
+                      "errorCode" : "FORBIDDEN",
+                      "message" : "접근 권한이 없습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "권한 없음"
+          },
+          "404" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "ROUTINE_TEMPLATE_NOT_FOUND" : {
+                    "description" : "없거나 소프트 삭제된 템플릿",
+                    "summary" : "ROUTINE_TEMPLATE_NOT_FOUND",
+                    "value" : {
+                      "errorCode" : "ROUTINE_TEMPLATE_NOT_FOUND",
+                      "message" : "루틴 템플릿을 찾을 수 없습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "대상 없음"
           }
         },
         "tags" : [ "routine-template-controller" ]
@@ -756,6 +1188,90 @@
               }
             },
             "description" : "OK"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "BAD_REQUEST" : {
+                    "description" : "경로 변수 · 쿼리 값의 타입이 맞지 않는다(예: 숫자 자리에 문자)",
+                    "summary" : "BAD_REQUEST",
+                    "value" : {
+                      "errorCode" : "BAD_REQUEST",
+                      "message" : "잘못된 요청입니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "잘못된 요청"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "UNAUTHORIZED" : {
+                    "description" : "게이트웨이 인증 실패 — Authorization 토큰 없음 · 만료 · 위조",
+                    "summary" : "UNAUTHORIZED",
+                    "value" : {
+                      "errorCode" : "UNAUTHORIZED",
+                      "message" : "인증이 필요합니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "인증 실패"
+          },
+          "403" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "FORBIDDEN" : {
+                    "description" : "본인의 템플릿이 아니다",
+                    "summary" : "FORBIDDEN",
+                    "value" : {
+                      "errorCode" : "FORBIDDEN",
+                      "message" : "접근 권한이 없습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "권한 없음"
+          },
+          "404" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "ROUTINE_TEMPLATE_NOT_FOUND" : {
+                    "description" : "없거나 소프트 삭제된 템플릿",
+                    "summary" : "ROUTINE_TEMPLATE_NOT_FOUND",
+                    "value" : {
+                      "errorCode" : "ROUTINE_TEMPLATE_NOT_FOUND",
+                      "message" : "루틴 템플릿을 찾을 수 없습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "대상 없음"
           }
         },
         "tags" : [ "routine-template-controller" ]
@@ -791,6 +1307,110 @@
               }
             },
             "description" : "OK"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "BAD_REQUEST" : {
+                    "description" : "- 본문이 JSON으로 읽히지 않거나 필드 타입이 맞지 않는다\n- 경로 변수 · 쿼리 값의 타입이 맞지 않는다(예: 숫자 자리에 문자)",
+                    "summary" : "BAD_REQUEST",
+                    "value" : {
+                      "errorCode" : "BAD_REQUEST",
+                      "message" : "잘못된 요청입니다.",
+                      "success" : false
+                    }
+                  },
+                  "VALIDATION_FAILED" : {
+                    "description" : "없거나 비활성인 카테고리 코드",
+                    "summary" : "VALIDATION_FAILED — 요청 값 · 규칙 위반(최상위 message)",
+                    "value" : {
+                      "errorCode" : "VALIDATION_FAILED",
+                      "message" : "유효성 검사에 실패했습니다.",
+                      "success" : false
+                    }
+                  },
+                  "VALIDATION_FAILED_FIELDS" : {
+                    "summary" : "VALIDATION_FAILED — 본문 필드 검증 실패(data에 필드별 문구)",
+                    "value" : {
+                      "data" : {
+                        "{field}" : "{검증 문구}"
+                      },
+                      "errorCode" : "VALIDATION_FAILED",
+                      "message" : "유효성 검사에 실패했습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "잘못된 요청. 본문 필드 검증 실패 예시만 data에 필드 → 문구 맵이 있다"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "UNAUTHORIZED" : {
+                    "description" : "게이트웨이 인증 실패 — Authorization 토큰 없음 · 만료 · 위조",
+                    "summary" : "UNAUTHORIZED",
+                    "value" : {
+                      "errorCode" : "UNAUTHORIZED",
+                      "message" : "인증이 필요합니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "인증 실패"
+          },
+          "403" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "FORBIDDEN" : {
+                    "description" : "본인의 템플릿이 아니다",
+                    "summary" : "FORBIDDEN",
+                    "value" : {
+                      "errorCode" : "FORBIDDEN",
+                      "message" : "접근 권한이 없습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "권한 없음"
+          },
+          "404" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "ROUTINE_TEMPLATE_NOT_FOUND" : {
+                    "description" : "없거나 소프트 삭제된 템플릿",
+                    "summary" : "ROUTINE_TEMPLATE_NOT_FOUND",
+                    "value" : {
+                      "errorCode" : "ROUTINE_TEMPLATE_NOT_FOUND",
+                      "message" : "루틴 템플릿을 찾을 수 없습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "대상 없음"
           }
         },
         "tags" : [ "routine-template-controller" ]
@@ -824,6 +1444,48 @@
               }
             },
             "description" : "OK"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "VALIDATION_FAILED" : {
+                    "description" : "- isActive가 true · false가 아니다\n- challengeId가 숫자가 아니다",
+                    "summary" : "VALIDATION_FAILED — 요청 값 · 규칙 위반(최상위 message)",
+                    "value" : {
+                      "errorCode" : "VALIDATION_FAILED",
+                      "message" : "유효성 검사에 실패했습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "잘못된 요청"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "UNAUTHORIZED" : {
+                    "description" : "게이트웨이 인증 실패 — Authorization 토큰 없음 · 만료 · 위조",
+                    "summary" : "UNAUTHORIZED",
+                    "value" : {
+                      "errorCode" : "UNAUTHORIZED",
+                      "message" : "인증이 필요합니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "인증 실패"
           }
         },
         "tags" : [ "routine-controller" ]
@@ -850,6 +1512,110 @@
               }
             },
             "description" : "Created"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "BAD_REQUEST" : {
+                    "description" : "본문이 JSON으로 읽히지 않거나 필드 타입이 맞지 않는다",
+                    "summary" : "BAD_REQUEST",
+                    "value" : {
+                      "errorCode" : "BAD_REQUEST",
+                      "message" : "잘못된 요청입니다.",
+                      "success" : false
+                    }
+                  },
+                  "VALIDATION_FAILED" : {
+                    "description" : "직접 입력한 카테고리 코드가 없거나 비활성",
+                    "summary" : "VALIDATION_FAILED — 요청 값 · 규칙 위반(최상위 message)",
+                    "value" : {
+                      "errorCode" : "VALIDATION_FAILED",
+                      "message" : "유효성 검사에 실패했습니다.",
+                      "success" : false
+                    }
+                  },
+                  "VALIDATION_FAILED_FIELDS" : {
+                    "summary" : "VALIDATION_FAILED — 본문 필드 검증 실패(data에 필드별 문구)",
+                    "value" : {
+                      "data" : {
+                        "{field}" : "{검증 문구}"
+                      },
+                      "errorCode" : "VALIDATION_FAILED",
+                      "message" : "유효성 검사에 실패했습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "잘못된 요청. 본문 필드 검증 실패 예시만 data에 필드 → 문구 맵이 있다"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "UNAUTHORIZED" : {
+                    "description" : "게이트웨이 인증 실패 — Authorization 토큰 없음 · 만료 · 위조",
+                    "summary" : "UNAUTHORIZED",
+                    "value" : {
+                      "errorCode" : "UNAUTHORIZED",
+                      "message" : "인증이 필요합니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "인증 실패"
+          },
+          "403" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "FORBIDDEN" : {
+                    "description" : "본인의 템플릿이 아니다",
+                    "summary" : "FORBIDDEN",
+                    "value" : {
+                      "errorCode" : "FORBIDDEN",
+                      "message" : "접근 권한이 없습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "권한 없음"
+          },
+          "404" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "ROUTINE_TEMPLATE_NOT_FOUND" : {
+                    "description" : "템플릿으로 시작할 때, 템플릿이 없거나 소프트 삭제됐다",
+                    "summary" : "ROUTINE_TEMPLATE_NOT_FOUND",
+                    "value" : {
+                      "errorCode" : "ROUTINE_TEMPLATE_NOT_FOUND",
+                      "message" : "루틴 템플릿을 찾을 수 없습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "대상 없음"
           }
         },
         "tags" : [ "routine-controller" ]
@@ -877,6 +1643,90 @@
               }
             },
             "description" : "OK"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "BAD_REQUEST" : {
+                    "description" : "경로 변수 · 쿼리 값의 타입이 맞지 않는다(예: 숫자 자리에 문자)",
+                    "summary" : "BAD_REQUEST",
+                    "value" : {
+                      "errorCode" : "BAD_REQUEST",
+                      "message" : "잘못된 요청입니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "잘못된 요청"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "UNAUTHORIZED" : {
+                    "description" : "게이트웨이 인증 실패 — Authorization 토큰 없음 · 만료 · 위조",
+                    "summary" : "UNAUTHORIZED",
+                    "value" : {
+                      "errorCode" : "UNAUTHORIZED",
+                      "message" : "인증이 필요합니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "인증 실패"
+          },
+          "403" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "FORBIDDEN" : {
+                    "description" : "챌린지 루틴은 중단하지 않고 챌린지에서 탈퇴한다",
+                    "summary" : "FORBIDDEN",
+                    "value" : {
+                      "errorCode" : "FORBIDDEN",
+                      "message" : "접근 권한이 없습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "권한 없음"
+          },
+          "404" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "ROUTINE_NOT_FOUND" : {
+                    "description" : "없거나 본인의 루틴이 아니다",
+                    "summary" : "ROUTINE_NOT_FOUND",
+                    "value" : {
+                      "errorCode" : "ROUTINE_NOT_FOUND",
+                      "message" : "루틴을 찾을 수 없습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "대상 없음"
           }
         },
         "tags" : [ "routine-controller" ]
@@ -912,6 +1762,110 @@
               }
             },
             "description" : "OK"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "BAD_REQUEST" : {
+                    "description" : "- 본문이 JSON으로 읽히지 않거나 필드 타입이 맞지 않는다\n- 경로 변수 · 쿼리 값의 타입이 맞지 않는다(예: 숫자 자리에 문자)",
+                    "summary" : "BAD_REQUEST",
+                    "value" : {
+                      "errorCode" : "BAD_REQUEST",
+                      "message" : "잘못된 요청입니다.",
+                      "success" : false
+                    }
+                  },
+                  "VALIDATION_FAILED" : {
+                    "description" : "- 완료 기록이 있는 루틴의 주기 · 시작일을 바꾸려 한다\n- 없거나 비활성인 카테고리 코드\n- 종료일이 시작일 이전이거나 시작일 포함 366일을 넘는다\n- 종료일이 마지막 완료일보다 빠르다",
+                    "summary" : "VALIDATION_FAILED — 요청 값 · 규칙 위반(최상위 message)",
+                    "value" : {
+                      "errorCode" : "VALIDATION_FAILED",
+                      "message" : "유효성 검사에 실패했습니다.",
+                      "success" : false
+                    }
+                  },
+                  "VALIDATION_FAILED_FIELDS" : {
+                    "summary" : "VALIDATION_FAILED — 본문 필드 검증 실패(data에 필드별 문구)",
+                    "value" : {
+                      "data" : {
+                        "{field}" : "{검증 문구}"
+                      },
+                      "errorCode" : "VALIDATION_FAILED",
+                      "message" : "유효성 검사에 실패했습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "잘못된 요청. 본문 필드 검증 실패 예시만 data에 필드 → 문구 맵이 있다"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "UNAUTHORIZED" : {
+                    "description" : "게이트웨이 인증 실패 — Authorization 토큰 없음 · 만료 · 위조",
+                    "summary" : "UNAUTHORIZED",
+                    "value" : {
+                      "errorCode" : "UNAUTHORIZED",
+                      "message" : "인증이 필요합니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "인증 실패"
+          },
+          "403" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "FORBIDDEN" : {
+                    "description" : "챌린지 루틴의 정의 · 기간을 바꾸려 한다",
+                    "summary" : "FORBIDDEN",
+                    "value" : {
+                      "errorCode" : "FORBIDDEN",
+                      "message" : "접근 권한이 없습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "권한 없음"
+          },
+          "404" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "ROUTINE_NOT_FOUND" : {
+                    "description" : "없거나 본인의 루틴이 아니다",
+                    "summary" : "ROUTINE_NOT_FOUND",
+                    "value" : {
+                      "errorCode" : "ROUTINE_NOT_FOUND",
+                      "message" : "루틴을 찾을 수 없습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "대상 없음"
           }
         },
         "tags" : [ "routine-controller" ]
@@ -946,6 +1900,87 @@
               }
             },
             "description" : "OK"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "BAD_REQUEST" : {
+                    "description" : "경로 변수 · 쿼리 값의 타입이 맞지 않는다(예: 숫자 자리에 문자)",
+                    "summary" : "BAD_REQUEST",
+                    "value" : {
+                      "errorCode" : "BAD_REQUEST",
+                      "message" : "잘못된 요청입니다.",
+                      "success" : false
+                    }
+                  },
+                  "VALIDATION_FAILED" : {
+                    "description" : "date가 공백뿐이거나 YYYY-MM-DD가 아니다",
+                    "summary" : "VALIDATION_FAILED — 요청 값 · 규칙 위반(최상위 message)",
+                    "value" : {
+                      "errorCode" : "VALIDATION_FAILED",
+                      "message" : "유효성 검사에 실패했습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "잘못된 요청"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "UNAUTHORIZED" : {
+                    "description" : "게이트웨이 인증 실패 — Authorization 토큰 없음 · 만료 · 위조",
+                    "summary" : "UNAUTHORIZED",
+                    "value" : {
+                      "errorCode" : "UNAUTHORIZED",
+                      "message" : "인증이 필요합니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "인증 실패"
+          },
+          "404" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "EXECUTION_NOT_FOUND" : {
+                    "description" : "그 날짜에 완료 기록이 없다",
+                    "summary" : "EXECUTION_NOT_FOUND",
+                    "value" : {
+                      "errorCode" : "EXECUTION_NOT_FOUND",
+                      "message" : "루틴 수행 기록을 찾을 수 없습니다.",
+                      "success" : false
+                    }
+                  },
+                  "ROUTINE_NOT_FOUND" : {
+                    "description" : "없거나 본인의 루틴이 아니다",
+                    "summary" : "ROUTINE_NOT_FOUND",
+                    "value" : {
+                      "errorCode" : "ROUTINE_NOT_FOUND",
+                      "message" : "루틴을 찾을 수 없습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "대상 없음"
           }
         },
         "tags" : [ "routine-execution-controller" ]
@@ -1000,6 +2035,223 @@
               }
             },
             "description" : "OK"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "BAD_REQUEST" : {
+                    "description" : "경로 변수 · 쿼리 값의 타입이 맞지 않는다(예: 숫자 자리에 문자)",
+                    "summary" : "BAD_REQUEST",
+                    "value" : {
+                      "errorCode" : "BAD_REQUEST",
+                      "message" : "잘못된 요청입니다.",
+                      "success" : false
+                    }
+                  },
+                  "EMPTY_FILE" : {
+                    "description" : "빈 사진 파일",
+                    "summary" : "EMPTY_FILE",
+                    "value" : {
+                      "errorCode" : "EMPTY_FILE",
+                      "message" : "빈 파일은 업로드할 수 없습니다.",
+                      "success" : false
+                    }
+                  },
+                  "EXECUTION_BACKFILL_WINDOW_EXCEEDED" : {
+                    "description" : "챌린지 루틴의 지난 날짜가 백필 기간을 넘었다",
+                    "summary" : "EXECUTION_BACKFILL_WINDOW_EXCEEDED",
+                    "value" : {
+                      "errorCode" : "EXECUTION_BACKFILL_WINDOW_EXCEEDED",
+                      "message" : "챌린지 루틴은 지난 3일까지만 인증할 수 있습니다.",
+                      "success" : false
+                    }
+                  },
+                  "FILE_SIZE_EXCEEDED" : {
+                    "description" : "사진이 5MB를 넘거나, multipart 요청 전체가 6MB를 넘는다",
+                    "summary" : "FILE_SIZE_EXCEEDED",
+                    "value" : {
+                      "errorCode" : "FILE_SIZE_EXCEEDED",
+                      "message" : "파일 크기가 허용 범위를 초과했습니다.",
+                      "success" : false
+                    }
+                  },
+                  "UNSUPPORTED_IMAGE_TYPE" : {
+                    "description" : "사진이 jpeg · png · webp가 아니거나 파일 시그니처가 형식과 다르다",
+                    "summary" : "UNSUPPORTED_IMAGE_TYPE",
+                    "value" : {
+                      "errorCode" : "UNSUPPORTED_IMAGE_TYPE",
+                      "message" : "지원하지 않는 이미지 형식입니다.",
+                      "success" : false
+                    }
+                  },
+                  "VALIDATION_FAILED" : {
+                    "description" : "- date가 공백뿐이거나 YYYY-MM-DD가 아니다\n- 메모가 500자를 넘는다\n- 아직 오지 않은 날짜\n- 중단한 루틴\n- 루틴 수행 기간 밖의 날짜\n- 수행 요일이 아니다",
+                    "summary" : "VALIDATION_FAILED — 요청 값 · 규칙 위반(최상위 message)",
+                    "value" : {
+                      "errorCode" : "VALIDATION_FAILED",
+                      "message" : "유효성 검사에 실패했습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "잘못된 요청"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "UNAUTHORIZED" : {
+                    "description" : "게이트웨이 인증 실패 — Authorization 토큰 없음 · 만료 · 위조",
+                    "summary" : "UNAUTHORIZED",
+                    "value" : {
+                      "errorCode" : "UNAUTHORIZED",
+                      "message" : "인증이 필요합니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "인증 실패"
+          },
+          "403" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "NOT_CHALLENGE_MEMBER" : {
+                    "description" : "챌린지에서 나갔거나 강퇴됐다",
+                    "summary" : "NOT_CHALLENGE_MEMBER",
+                    "value" : {
+                      "errorCode" : "NOT_CHALLENGE_MEMBER",
+                      "message" : "챌린지 멤버가 아닙니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "권한 없음"
+          },
+          "404" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "CHALLENGE_NOT_FOUND" : {
+                    "description" : "챌린지 루틴이 가리키는 챌린지가 없다",
+                    "summary" : "CHALLENGE_NOT_FOUND",
+                    "value" : {
+                      "errorCode" : "CHALLENGE_NOT_FOUND",
+                      "message" : "챌린지를 찾을 수 없습니다.",
+                      "success" : false
+                    }
+                  },
+                  "ROUTINE_NOT_FOUND" : {
+                    "description" : "없거나 본인의 루틴이 아니다",
+                    "summary" : "ROUTINE_NOT_FOUND",
+                    "value" : {
+                      "errorCode" : "ROUTINE_NOT_FOUND",
+                      "message" : "루틴을 찾을 수 없습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "대상 없음"
+          },
+          "409" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "CHALLENGE_ALREADY_ENDED" : {
+                    "summary" : "CHALLENGE_ALREADY_ENDED",
+                    "value" : {
+                      "errorCode" : "CHALLENGE_ALREADY_ENDED",
+                      "message" : "이미 종료된 챌린지입니다.",
+                      "success" : false
+                    }
+                  },
+                  "CHALLENGE_NOT_STARTED" : {
+                    "summary" : "CHALLENGE_NOT_STARTED",
+                    "value" : {
+                      "errorCode" : "CHALLENGE_NOT_STARTED",
+                      "message" : "아직 시작되지 않은 챌린지입니다.",
+                      "success" : false
+                    }
+                  },
+                  "EXECUTION_ALREADY_COMPLETED" : {
+                    "description" : "그 날짜에 이미 완료했다. 동시 요청 경합 포함",
+                    "summary" : "EXECUTION_ALREADY_COMPLETED",
+                    "value" : {
+                      "errorCode" : "EXECUTION_ALREADY_COMPLETED",
+                      "message" : "이미 완료된 수행 기록입니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "현재 상태와 충돌"
+          },
+          "500" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "FILE_UPLOAD_FAILED" : {
+                    "description" : "사진을 읽지 못했거나 저장소 업로드 실패",
+                    "summary" : "FILE_UPLOAD_FAILED",
+                    "value" : {
+                      "errorCode" : "FILE_UPLOAD_FAILED",
+                      "message" : "파일 업로드에 실패했습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "서버 오류"
+          },
+          "503" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "SERVICE_UNAVAILABLE" : {
+                    "description" : "챌린지 루틴인데 challenge-service에 확인할 수 없다(Fail Closed). 실제 문구는 다시 인증할 수 있는 기간을 알려 준다",
+                    "summary" : "SERVICE_UNAVAILABLE",
+                    "value" : {
+                      "errorCode" : "SERVICE_UNAVAILABLE",
+                      "message" : "일시적인 서버 문제로 요청을 처리할 수 없습니다. 잠시 후 다시 시도해주세요.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "일시적으로 처리할 수 없음"
           }
         },
         "tags" : [ "routine-execution-controller" ]
