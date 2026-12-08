@@ -38,6 +38,8 @@ public class ChallengeController {
 - `userId`는 항상 `@RequestHeader("X-User-Id")`로 수신 — 서비스에서 JWT 파싱 금지
 - `BindingResult` 파라미터 선언 금지 — 없어야 Spring이 자동으로 예외를 던짐
 - 반환 타입: `ResponseEntity<ApiResponse<T>>`
+- 던지는 `ErrorCode`는 메서드에 `@ApiErrorCode`로 선언한다(#219) — 예: `@ApiErrorCode(value = ErrorCode.FORBIDDEN, reason = "방장이 아니다")`.
+  보호 API 401 · 본문 400 · 경로 변수 400은 자동이다. 범위: `exception-handling.md` "OpenAPI 명세의 오류 응답"
 
 ---
 

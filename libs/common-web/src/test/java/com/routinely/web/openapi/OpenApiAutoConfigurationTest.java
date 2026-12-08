@@ -9,6 +9,8 @@ import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import io.swagger.v3.oas.models.media.Schema;
+import org.springdoc.core.customizers.OpenApiCustomizer;
 import org.springdoc.core.customizers.OperationCustomizer;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.PropertyPlaceholderAutoConfiguration;
@@ -40,11 +42,37 @@ class OpenApiAutoConfigurationTest {
     }
 
     @Test
+    @DisplayName("첫머리에 모든 API 공통 오류와 게이트웨이의 5xx 변환을 적는다")
+    void description_listsCommonErrorsAndGatewayConversion() {
+        runner.withPropertyValues("springdoc.api-docs.enabled=true").run(context -> {
+            String description = context.getBean(OpenAPI.class).getInfo().getDescription();
+            assertThat(description)
+                    .contains("`TOO_MANY_REQUESTS`", "`SERVICE_UNAVAILABLE`", "`INTERNAL_SERVER_ERROR`",
+                            "`NOT_FOUND`", "`METHOD_NOT_ALLOWED`", "`NOT_ACCEPTABLE`", "`UNSUPPORTED_MEDIA_TYPE`")
+                    .contains("게이트웨이는 서비스의 500 · 503을 `503 SERVICE_UNAVAILABLE`(기본 문구)로 바꿔");
+        });
+    }
+
+    @Test
+    @DisplayName("오류 응답 스키마를 등록한다 — success · errorCode · message 필수, data 선택")
+    void errorResponseSchema_registered() {
+        runner.withPropertyValues("springdoc.api-docs.enabled=true").run(context -> {
+            OpenAPI openApi = new OpenAPI();
+            context.getBean("errorResponseSchema", OpenApiCustomizer.class).customise(openApi);
+
+            Schema<?> schema = openApi.getComponents().getSchemas().get(ErrorResponseCustomizer.SCHEMA_NAME);
+            assertThat(schema.getRequired()).containsExactlyInAnyOrder("success", "errorCode", "message");
+            assertThat(schema.getProperties()).containsOnlyKeys("success", "errorCode", "message", "data");
+        });
+    }
+
+    @Test
     @DisplayName("명세가 꺼진 프로파일(prod 기본)에서는 등록되지 않는다")
     void disabled_notRegistered() {
         runner.withPropertyValues("springdoc.api-docs.enabled=false")
                 .run(context -> assertThat(context).doesNotHaveBean(OpenAPI.class)
-                        .doesNotHaveBean(OperationCustomizer.class));
+                        .doesNotHaveBean(OperationCustomizer.class)
+                        .doesNotHaveBean(OpenApiCustomizer.class));
     }
 
     @Test
@@ -72,7 +100,7 @@ class OpenApiAutoConfigurationTest {
                     new Parameter().in("query").name("X-User-Id"),
                     new Parameter().in("header").name("X-Request-Id"))));
 
-            context.getBean(OperationCustomizer.class).customize(operation, null);
+            context.getBean("hideTrustedHeaders", OperationCustomizer.class).customize(operation, null);
 
             assertThat(operation.getParameters()).extracting(p -> p.getIn() + ":" + p.getName())
                     .containsExactly("query:X-User-Id", "header:X-Request-Id");
@@ -86,7 +114,7 @@ class OpenApiAutoConfigurationTest {
             Operation operation = new Operation().parameters(new ArrayList<>(List.of(
                     new Parameter().in("header").name("X-User-Id"))));
 
-            context.getBean(OperationCustomizer.class).customize(operation, null);
+            context.getBean("hideTrustedHeaders", OperationCustomizer.class).customize(operation, null);
 
             assertThat(operation.getParameters()).isNull();
         });

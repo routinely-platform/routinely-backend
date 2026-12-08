@@ -12,6 +12,7 @@ import com.routinely.routine_service.domain.execution.ExecutionStatus;
 import com.routinely.routine_service.presentation.rest.execution.dto.ExecutionDto;
 import com.routinely.routine_service.presentation.rest.execution.dto.response.ExecutionCompleteResponse;
 import com.routinely.routine_service.presentation.rest.execution.dto.response.ExecutionResponse;
+import com.routinely.web.openapi.ApiErrorCode;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
@@ -52,6 +53,24 @@ public class RoutineExecutionController {
 
     @PostMapping(value = "/api/v1/routines/{routineId}/executions/{date}/complete",
             consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "date가 공백뿐이거나 YYYY-MM-DD가 아니다")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "메모가 500자를 넘는다")
+    @ApiErrorCode(value = ErrorCode.FILE_SIZE_EXCEEDED, reason = "사진이 5MB를 넘거나, multipart 요청 전체가 6MB를 넘는다")
+    @ApiErrorCode(value = ErrorCode.EMPTY_FILE, reason = "빈 사진 파일")
+    @ApiErrorCode(value = ErrorCode.UNSUPPORTED_IMAGE_TYPE, reason = "사진이 jpeg · png · webp가 아니거나 파일 시그니처가 형식과 다르다")
+    @ApiErrorCode(value = ErrorCode.FILE_UPLOAD_FAILED, reason = "사진을 읽지 못했거나 저장소 업로드 실패")
+    @ApiErrorCode(value = ErrorCode.SERVICE_UNAVAILABLE, reason = "챌린지 루틴인데 challenge-service에 확인할 수 없다(Fail Closed). 실제 문구는 다시 인증할 수 있는 기간을 알려 준다")
+    @ApiErrorCode(value = ErrorCode.CHALLENGE_NOT_FOUND, reason = "챌린지 루틴이 가리키는 챌린지가 없다")
+    @ApiErrorCode(ErrorCode.CHALLENGE_NOT_STARTED)
+    @ApiErrorCode(ErrorCode.CHALLENGE_ALREADY_ENDED)
+    @ApiErrorCode(value = ErrorCode.NOT_CHALLENGE_MEMBER, reason = "챌린지에서 나갔거나 강퇴됐다")
+    @ApiErrorCode(value = ErrorCode.ROUTINE_NOT_FOUND, reason = "없거나 본인의 루틴이 아니다")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "아직 오지 않은 날짜")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "중단한 루틴")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "루틴 수행 기간 밖의 날짜")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "수행 요일이 아니다")
+    @ApiErrorCode(value = ErrorCode.EXECUTION_BACKFILL_WINDOW_EXCEEDED, reason = "챌린지 루틴의 지난 날짜가 백필 기간을 넘었다")
+    @ApiErrorCode(value = ErrorCode.EXECUTION_ALREADY_COMPLETED, reason = "그 날짜에 이미 완료했다. 동시 요청 경합 포함")
     public ResponseEntity<ApiResponse<ExecutionCompleteResponse>> completeExecution(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @PathVariable Long routineId,
@@ -68,6 +87,19 @@ public class RoutineExecutionController {
     }
 
     @PostMapping("/api/v1/routine-executions/bulk-complete")
+    // 한 건이라도 실패하면 전체를 되돌리고 그 한 건의 오류로 응답한다
+    @ApiErrorCode(value = ErrorCode.SERVICE_UNAVAILABLE, reason = "챌린지 루틴인데 challenge-service에 확인할 수 없다(Fail Closed). 실제 문구는 다시 인증할 수 있는 기간을 알려 준다")
+    @ApiErrorCode(value = ErrorCode.CHALLENGE_NOT_FOUND, reason = "챌린지 루틴이 가리키는 챌린지가 없다")
+    @ApiErrorCode(ErrorCode.CHALLENGE_NOT_STARTED)
+    @ApiErrorCode(ErrorCode.CHALLENGE_ALREADY_ENDED)
+    @ApiErrorCode(value = ErrorCode.NOT_CHALLENGE_MEMBER, reason = "챌린지에서 나갔거나 강퇴됐다")
+    @ApiErrorCode(value = ErrorCode.ROUTINE_NOT_FOUND, reason = "없거나 본인의 루틴이 아니다")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "아직 오지 않은 날짜")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "중단한 루틴")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "루틴 수행 기간 밖의 날짜")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "수행 요일이 아니다")
+    @ApiErrorCode(value = ErrorCode.EXECUTION_BACKFILL_WINDOW_EXCEEDED, reason = "챌린지 루틴의 지난 날짜가 백필 기간을 넘었다")
+    @ApiErrorCode(value = ErrorCode.EXECUTION_ALREADY_COMPLETED, reason = "그 날짜에 이미 완료했다. 동시 요청 경합 포함")
     public ResponseEntity<ApiResponse<ExecutionDto.BulkCompleteResponse>> bulkComplete(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @RequestBody @Valid
@@ -80,6 +112,9 @@ public class RoutineExecutionController {
     }
 
     @DeleteMapping("/api/v1/routines/{routineId}/executions/{date}/complete")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "date가 공백뿐이거나 YYYY-MM-DD가 아니다")
+    @ApiErrorCode(value = ErrorCode.ROUTINE_NOT_FOUND, reason = "없거나 본인의 루틴이 아니다")
+    @ApiErrorCode(value = ErrorCode.EXECUTION_NOT_FOUND, reason = "그 날짜에 완료 기록이 없다")
     public ResponseEntity<ApiResponse<ExecutionCompleteResponse>> cancelExecutionComplete(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @PathVariable Long routineId,
@@ -93,6 +128,11 @@ public class RoutineExecutionController {
     }
 
     @GetMapping("/api/v1/routine-executions")
+    // 검사 순서와 문구는 ExecutionQueryParser · api-spec "실행 기록 조회" 표. 첫 오류 하나만 낸다
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "date와 startDate · endDate를 함께 보냈다")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "날짜가 YYYY-MM-DD가 아니다")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "기간이 완결되지 않았거나(date 또는 startDate · endDate 둘 다 필요), 순서가 거꾸로거나, 366일을 넘는다")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "routineId가 숫자가 아니거나 status가 허용 값이 아니다")
     public ResponseEntity<ApiResponse<List<ExecutionResponse>>> getMyExecutions(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @RequestParam(required = false) @Nullable String date,

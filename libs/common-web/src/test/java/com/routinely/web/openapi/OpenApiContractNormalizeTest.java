@@ -3,6 +3,7 @@ package com.routinely.web.openapi;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.routinely.core.exception.ErrorCode;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -89,5 +90,93 @@ class OpenApiContractNormalizeTest {
     void assertValid_invalidDocument_fails() {
         assertThatThrownBy(() -> OpenApiContract.assertValidOpenApi("원본", "{\"openapi\":\"3.1.0\",\"paths\":{\"/x\":{\"get\":{}}}}"))
                 .isInstanceOf(AssertionError.class).hasMessageContaining("유효하지 않다");
+    }
+
+    @Test
+    @DisplayName("생성된 명세의 실패 스키마에 success · errorCode · message 필수가 빠지면 실패한다")
+    void errorSchemaRequired_missing_fails() {
+        String weakened = """
+                {"paths": {}, "components": {"schemas": {"ApiErrorResponse": {
+                  "type": "object", "required": ["success", "errorCode"]
+                }}}}
+                """;
+        String widened = """
+                {"paths": {}, "components": {"schemas": {"ApiErrorResponse": {
+                  "type": "object", "required": ["success", "errorCode", "message", "data"]
+                }}}}
+                """;
+        String duplicated = """
+                {"paths": {}, "components": {"schemas": {"ApiErrorResponse": {
+                  "type": "object", "required": ["success", "errorCode", "message", "message"]
+                }}}}
+                """;
+        String notObject = """
+                {"paths": {}, "components": {"schemas": {"ApiErrorResponse": {
+                  "type": "string", "required": ["success", "errorCode", "message"]
+                }}}}
+                """;
+        String intact = """
+                {"paths": {}, "components": {"schemas": {"ApiErrorResponse": {
+                  "type": "object", "required": ["success", "errorCode", "message"]
+                }}}}
+                """;
+
+        assertThatThrownBy(() -> OpenApiContract.assertErrorResponsesMatchErrorCode(weakened))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("필수 필드");
+        assertThatThrownBy(() -> OpenApiContract.assertErrorResponsesMatchErrorCode(widened))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("필수 필드");
+        assertThatThrownBy(() -> OpenApiContract.assertErrorResponsesMatchErrorCode(duplicated))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("필수 필드");
+        assertThatThrownBy(() -> OpenApiContract.assertErrorResponsesMatchErrorCode(notObject))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("object");
+        OpenApiContract.assertErrorResponsesMatchErrorCode(intact);
+    }
+
+    @Test
+    @DisplayName("오류 예시에 인라인 value와 $ref가 함께 있으면 실패한다")
+    void errorExampleWithRef_fails() {
+        String body = "{\"success\": false, \"errorCode\": \"BAD_REQUEST\", \"message\": \""
+                + ErrorCode.BAD_REQUEST.getMessage() + "\"}";
+        String spec = """
+                {"paths": {"/a": {"get": {"responses": {"400": {"description": "x", "content": {"application/json": {
+                  "schema": {"$ref": "#/components/schemas/ApiErrorResponse"},
+                  "examples": {"BAD_REQUEST": {%s"value": %s}}
+                }}}}}}},
+                 "components": {"schemas": {"ApiErrorResponse": {
+                  "type": "object", "required": ["success", "errorCode", "message"]
+                }}}}
+                """;
+
+        OpenApiContract.assertErrorResponsesMatchErrorCode(spec.formatted("", body));
+        assertThatThrownBy(() -> OpenApiContract.assertErrorResponsesMatchErrorCode(
+                spec.formatted("\"$ref\": \"#/components/examples/Other\", ", body)))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("$ref");
+    }
+
+    @Test
+    @DisplayName("오류 응답 자체에 $ref가 있으면 인라인 content가 정상이어도 실패한다")
+    void errorResponseWithRef_fails() {
+        String body = "{\"success\": false, \"errorCode\": \"BAD_REQUEST\", \"message\": \""
+                + ErrorCode.BAD_REQUEST.getMessage() + "\"}";
+        String spec = """
+                {"paths": {"/a": {"get": {"responses": {"400": {%s"description": "x", "content": {"application/json": {
+                  "schema": {"$ref": "#/components/schemas/ApiErrorResponse"},
+                  "examples": {"BAD_REQUEST": {"value": %s}}
+                }}}}}}},
+                 "components": {"schemas": {"ApiErrorResponse": {
+                  "type": "object", "required": ["success", "errorCode", "message"]
+                }}}}
+                """;
+
+        OpenApiContract.assertErrorResponsesMatchErrorCode(spec.formatted("", body));
+        assertThatThrownBy(() -> OpenApiContract.assertErrorResponsesMatchErrorCode(
+                spec.formatted("\"$ref\": \"#/components/responses/Other\", ", body)))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("오류 응답에 $ref");
     }
 }

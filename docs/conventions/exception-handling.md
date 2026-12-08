@@ -8,6 +8,7 @@
 | `ErrorCode` (enum) | common-core | `com.routinely.core.exception` |
 | `BusinessException` | common-core | `com.routinely.core.exception` |
 | `GlobalExceptionHandler` | common-web | `com.routinely.web.handler` |
+| `@ApiErrorCode` · `ErrorResponseCustomizer` | common-web | `com.routinely.web.openapi` |
 
 ---
 
@@ -172,6 +173,54 @@ WARN Client error: method=GET, pattern=/api/v1/routines/{routineId}, status=400,
   }
 }
 ```
+
+## OpenAPI 명세의 오류 응답 (#219)
+
+**새 `ErrorCode`를 던지는 API를 만들거나 바꾸면 컨트롤러 메서드에 `@ApiErrorCode`를 선언한다.** 명세의 오류 응답은
+선언과 자동 판정으로 만들어지고, 단일 출처는 `ErrorCode`다(상태 · 기본 문구).
+
+```java
+@PatchMapping("/{routineId}")
+@ApiErrorCode(value = ErrorCode.ROUTINE_NOT_FOUND, reason = "없거나 본인의 루틴이 아니다")
+@ApiErrorCode(value = ErrorCode.FORBIDDEN, reason = "챌린지 루틴의 정의 · 기간을 바꾸려 한다")
+@ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "종료일이 마지막 완료일보다 빠르다")
+public ResponseEntity<ApiResponse<RoutineResponse>> updateRoutine(...)
+```
+
+| 붙는 방식 | 무엇 | 선언 |
+|---|---|---|
+| **자동** — operation 모양으로 판정 | 보호 API(security가 비어 있지 않음) → 401 `UNAUTHORIZED` · `@RequestBody @Valid` → 400 `VALIDATION_FAILED`(`data` 맵, 예시 이름 `VALIDATION_FAILED_FIELDS`) · JSON 본문 · 문자열이 아닌 경로 변수 · 쿼리(컬렉션 · 배열은 원소 타입, `Optional`은 안쪽 타입) · 필수 `@RequestParam`(`defaultValue`가 없고 `Optional` · `@Nullable`이 아님) → 400 `BAD_REQUEST`. 이름 없는(공백 포함) `Map` 파라미터(쿼리 · 경로 변수 전체)는 제외. 변환 판정에서 `String`이 대입되는 타입(`String` · `CharSequence` · `Object` 등, 문자열을 그대로 받는다) · Spring이 직접 바인딩하는 파트(`MultipartFile` · `Part`) · 이름 있는 `Map`(변환기가 없어 500)은 변환 없음, 제네릭은 핸들러 클래스 기준 | 하지 않는다 |
+| **선언** — `@ApiErrorCode` | 컨트롤러 · 서비스 · 도메인이 던지는 `BusinessException`. 서비스가 직접 내는 503(Fail Closed) · 500 `FILE_UPLOAD_FAILED` 포함. 공개 API의 401(refresh) | 코드마다 한 줄. 같은 코드를 이유별로 여러 번 달면 예시 하나에 이유가 모인다 |
+| **명세 첫머리에 한 번** | 429 · 503(게이트웨이) · 500 · 404 · 405 · 406 · 415 — 클라이언트 헤더나 게이트웨이가 정해 모든 operation에 같다 | 하지 않는다 |
+| **선언하지 않는다** | 정상 운영에서 나지 않는 500(데이터 이상 · 직렬화 실패) · 인프라 장애 500 · DTO가 먼저 막아 닿지 않는 방어 코드 | — |
+
+- `reason`은 "이 API에서 이 코드가 왜 나는가"다. 코드 이름이 스스로 설명하면 생략한다. **문구를 옮겨 적지 않는다** —
+  예시의 `message`는 `ErrorCode` 기본 문구이고, 실제 문구는 던지는 곳이 정한다. 클라이언트는 `errorCode`로 분기한다
+- 응답에 `data`를 싣는 코드(지금은 `NICKNAME_CHANGE_COOLDOWN_ACTIVE`)는 `ErrorResponseCustomizer.EXAMPLE_DATA`에 예시 `data`를 둔다
+- 명세의 5xx는 서비스가 내는 응답이다. 게이트웨이는 서비스의 500 · 503을 `503 SERVICE_UNAVAILABLE`(기본 문구)로 바꾼다 — `api-spec.md` "HTTP 상태코드"
+- 이미 있는 응답(`@ApiResponse`로 직접 쓴 것)과 합칠 때는 덮지 않는다 — 스키마가 없을 때만 공통 실패 스키마를 붙이고, 단일 `example`은
+  `examples`로 옮기며(이름은 본문의 `errorCode`, 읽지 못하면 `example`), 값이 null인 `example`(Java `null` · JSON `null`)은 옮기지 않고
+  지우고, 같은 이름의 예시는 그대로 둔다
+- **직접 쓴 오류 응답이 계약 테스트를 통과하려면** — 가능하면 직접 쓰지 말고 `@ApiErrorCode`로 선언한다. 꼭 써야 하면:
+  - 위치는 `content` → `application/json` → `examples` → 예시마다 인라인 `value`다. 예시에 `$ref` · `externalValue`가 있으면
+    `value`와 함께 있어도 실패하고, 응답 자체의 `$ref`(`components.responses`)도 실패한다
+  - 스키마는 `$ref: #/components/schemas/ApiErrorResponse`다. 구조가 같은 인라인 스키마는 통과하지 못한다
+  - 예시 이름은 본문의 `errorCode`다(이름 없는 예시면 본문에 `errorCode`가 있어야 그 이름으로 옮겨진다. 없으면 `example`이 되어 실패한다).
+    예외는 본문 필드 검증 예시 하나 — 이름 `VALIDATION_FAILED_FIELDS`, 본문 `errorCode`는 `VALIDATION_FAILED`, `data`는 비어 있지 않은
+    필드 → 문구(문자열) 맵, 400 아래
+  - 본문은 `success: false` · `ErrorCode`의 기본 `message`이고, 응답 상태는 그 코드의 상태다. `data`는 위 필드 검증 예시와
+    `EXAMPLE_DATA`의 코드(표의 값 그대로)만 갖는다
+- **계약 테스트가 지킨다**(`OpenApiContractTest`): 생성된 명세의 `ApiErrorResponse`가 `type: object`이고 필수가 정확히 `success` ·
+  `errorCode` · `message`(중복 없음)인지, 오류 응답 · 예시가 `$ref` 없이 인라인인지,
+  예시의 `errorCode`가 `ErrorCode`에 있고 상태가 같은지, 예시 이름과 본문의
+  `errorCode` · `success` · 기본 `message` · `data` 모양이 맞는지, 핸들러마다 자동 오류와 선언한 코드가 빠짐없이 있는지.
+  선언이 명세에 반영되면 스냅샷이 바뀌므로 `-Popenapi.update=true`로 갱신하고 diff를 커밋한다
+- **계약 테스트가 잡지 못하는 것**: 선언 누락 · 지워야 할 선언이 남은 것(던지는 곳과 선언을 대조하지 않는다), `reason`이 실제 조건과
+  다른 것, Customizer와 테스트 기대값이 같은 판정 규칙을 함께 빠뜨린 것, 게이트웨이 공개 경로가 바뀐 것(서비스 테스트에 목록이 있다),
+  선언에 없지만 형식이 맞는 예시가 더해진 것, 필드 예시의 자리표시가 다른 문자열 맵으로 바뀐 것, 실제 쿨다운 응답의 `data` 형식이
+  `EXAMPLE_DATA`와 달라진 것(명세 생성과 검사가 같은 표를 쓴다), 공통 스키마의 `allOf` · 속성 내부 제약이 바뀐 것(스냅샷 diff로 본다),
+  문자열 생성자가 있는 `Map` 하위 타입 쿼리의 변환 실패 400(두 판정이 `Map`을 모두 뺀다 — 컨트롤러는 쿼리를 문자열로 받는다,
+  `controller.md`). 리뷰에서 본다
 
 ## 유효성 검사 흐름
 

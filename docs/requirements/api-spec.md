@@ -3,8 +3,8 @@
 > 모든 요청은 `Spring Cloud Gateway`를 통해 라우팅된다.
 > 인증이 필요한 API는 `Authorization: Bearer {accessToken}` 헤더 필수.
 
-**구현된 API의 요청 · 응답 필드는 OpenAPI 명세가 단일 출처다(#201).** 이 문서는 명세에 담기지 않는 것만 둔다 —
-인증 사용법 · 오류 정책 · 엔드포인트별 규칙과 시나리오 · 아직 구현되지 않은 API의 설계.
+**구현된 API의 요청 · 응답 필드와 오류 응답은 OpenAPI 명세가 단일 출처다(#201 · #219).** 이 문서는 명세에 담기지 않는 것만 둔다 —
+인증 사용법 · 오류 정책 · 엔드포인트별 규칙과 시나리오(검사 순서 · 문구) · 아직 구현되지 않은 API의 설계.
 
 | 보는 곳 | 내용 |
 |---|---|
@@ -157,7 +157,16 @@ public class ApiResponse<T> {
 - 위 JSON 형식은 **서비스의 공통 · 전용 예외 처리기와 인증 필터**(게이트웨이 JWT 필터 · 서비스 `GatewayAuthFilter`의 401)가 쓰는 실패 응답에
   `Accept`와 상관없이 적용된다. `HEAD`는 본문이 없다. 게이트웨이 CORS 필터가 거부한 preflight(403)는 본문 없이 끝난다.
 - `message`: 프레임워크 오류(위 공통 errorCode)는 정해진 한국어 문구, `BusinessException`은 던질 때 지정한 문구다.
-- 처리 방식: `docs/conventions/exception-handling.md`
+- **API별 오류 응답은 OpenAPI 명세에 있다(#219).** 상태 코드마다 예시가 있고, 예시 이름은 대개 `errorCode`다. 본문 필드 검증
+  실패만 `VALIDATION_FAILED_FIELDS`라는 이름으로 `VALIDATION_FAILED` 예시(`data`에 필드 → 문구 맵)와 나란히 있다. 예시의 `message`는
+  `ErrorCode` 기본 문구라 실제 문구와 다를 수 있다 — 분기는 `errorCode`로 한다. 같은 코드가 나는 이유는 예시 설명에 있다.
+  - 자동: 보호 API의 401 · `@Valid` 본문의 400 `VALIDATION_FAILED`(`data` 맵) · JSON 본문, 숫자 경로 변수 · 쿼리(목록은 원소 타입),
+    필수 쿼리의 400 `BAD_REQUEST`
+  - API마다 적지 않는 것: 429 · 503(게이트웨이) · 500 · 404 · 405 · 406 · 415 — 명세 첫머리에 한 번
+- **게이트웨이는 서비스의 5xx를 바꾼다.** 서킷 필터(`statusCodes: 500 · 502 · 503 · 504`)가 서킷이 닫혀 있어도 이 응답을
+  fallback으로 넘겨 `503 SERVICE_UNAVAILABLE` + 기본 문구가 된다. 4xx는 그대로다. 명세의 5xx(`FILE_UPLOAD_FAILED` · 실행 완료의 503 안내 문구)는
+  **서비스가 내는 응답**이다(#219 선택지 0)
+- 처리 방식 · 선언 방법: `docs/conventions/exception-handling.md`
 
 ---
 
@@ -187,7 +196,7 @@ public class ApiResponse<T> {
 
 #### `POST /api/v1/auth/signup` — 회원가입
 - Auth: ❌
-- 필드: Swagger UI의 `user-service` 명세 · 스냅샷 [`docs/api/openapi/user-service.json`](../api/openapi/user-service.json)
+- 필드 · 오류 응답: Swagger UI의 `user-service` 명세 · 스냅샷 [`docs/api/openapi/user-service.json`](../api/openapi/user-service.json)
 
 - 성공 응답: `201`
 
@@ -195,7 +204,7 @@ public class ApiResponse<T> {
 
 #### `POST /api/v1/auth/login` — 로그인
 - Auth: ❌
-- 필드: Swagger UI의 `user-service` 명세 · 스냅샷 [`docs/api/openapi/user-service.json`](../api/openapi/user-service.json)
+- 필드 · 오류 응답: Swagger UI의 `user-service` 명세 · 스냅샷 [`docs/api/openapi/user-service.json`](../api/openapi/user-service.json)
 
 - 성공 응답: `200`
 > Refresh Token은 응답 바디에 포함되지 않는다.  
@@ -206,7 +215,7 @@ public class ApiResponse<T> {
 
 #### `POST /api/v1/auth/refresh` — 토큰 갱신
 - Auth: ❌
-- 필드: Swagger UI의 `user-service` 명세 · 스냅샷 [`docs/api/openapi/user-service.json`](../api/openapi/user-service.json)
+- 필드 · 오류 응답: Swagger UI의 `user-service` 명세 · 스냅샷 [`docs/api/openapi/user-service.json`](../api/openapi/user-service.json)
 
 > 요청 바디 없음. Refresh Token은 HttpOnly 쿠키(`refresh_token`)로 자동 전송된다.
 
@@ -216,7 +225,7 @@ public class ApiResponse<T> {
 
 #### `POST /api/v1/auth/logout` — 로그아웃
 - Auth: ❌ — 게이트웨이 공개 경로다. Access Token이 아니라 `refresh_token` 쿠키로 세션을 찾아 지우고, 만료 쿠키(`Max-Age=0`)를 돌려준다
-- 필드: Swagger UI의 `user-service` 명세 · 스냅샷 [`docs/api/openapi/user-service.json`](../api/openapi/user-service.json)
+- 필드 · 오류 응답: Swagger UI의 `user-service` 명세 · 스냅샷 [`docs/api/openapi/user-service.json`](../api/openapi/user-service.json)
 
 - 성공 응답: `200`
 
@@ -226,7 +235,7 @@ public class ApiResponse<T> {
 
 #### `GET /api/v1/users/me` — 내 프로필 조회
 - Auth: ✅
-- 필드: Swagger UI의 `user-service` 명세 · 스냅샷 [`docs/api/openapi/user-service.json`](../api/openapi/user-service.json)
+- 필드 · 오류 응답: Swagger UI의 `user-service` 명세 · 스냅샷 [`docs/api/openapi/user-service.json`](../api/openapi/user-service.json)
 
 - 성공 응답: `200`
 
@@ -239,14 +248,13 @@ public class ApiResponse<T> {
 #### `PATCH /api/v1/users/me` — 프로필 수정 (닉네임 + 한 줄 소개)
 - Auth: ✅
 - Content-Type: `application/json`
-- 필드: Swagger UI의 `user-service` 명세 · 스냅샷 [`docs/api/openapi/user-service.json`](../api/openapi/user-service.json)
+- 필드 · 오류 응답: Swagger UI의 `user-service` 명세 · 스냅샷 [`docs/api/openapi/user-service.json`](../api/openapi/user-service.json)
 
 > `bio`를 빈 문자열 또는 null로 전송하면 소개가 삭제된다.  
 > 닉네임 변경 후 30일 이내 재변경 시 `NICKNAME_CHANGE_COOLDOWN_ACTIVE` (409) 응답.  
 > 쿨다운 기간은 `NICKNAME_COOLDOWN_DAYS` 환경변수로 조정 가능 (기본: 30일).
 
 - 성공 응답: `200`
-- 오류 응답: `409` — 쿨다운 미경과
 
 ---
 
@@ -255,7 +263,7 @@ public class ApiResponse<T> {
 - Content-Type: `multipart/form-data`, 파트명 `image`(필수)
 - 제약: MIME `image/jpeg` · `image/png` · `image/webp`, 최대 5MB. 파트가 없거나 비어 있으면 `400 EMPTY_FILE`
 - 구현 이슈: #95
-- 필드: Swagger UI의 `user-service` 명세 · 스냅샷 [`docs/api/openapi/user-service.json`](../api/openapi/user-service.json)
+- 필드 · 오류 응답: Swagger UI의 `user-service` 명세 · 스냅샷 [`docs/api/openapi/user-service.json`](../api/openapi/user-service.json)
 
 **구현 메모**
 - 이미지 저장소의 객체 삭제/교체를 위해 `users.profile_image_object_key VARCHAR(500) NULL` 컬럼을 추가한다.
@@ -271,7 +279,7 @@ public class ApiResponse<T> {
 #### `DELETE /api/v1/users/me/profile-image` — 프로필 이미지 삭제
 - Auth: ✅
 - 구현 이슈: #95
-- 필드: Swagger UI의 `user-service` 명세 · 스냅샷 [`docs/api/openapi/user-service.json`](../api/openapi/user-service.json)
+- 필드 · 오류 응답: Swagger UI의 `user-service` 명세 · 스냅샷 [`docs/api/openapi/user-service.json`](../api/openapi/user-service.json)
 
 삭제 시 DB의 `profile_image_url`, `profile_image_object_key`를 함께 `NULL`로 변경하고, 트랜잭션 커밋 이후 storage 객체를 best-effort 삭제한다. 이미지가 없으면 no-op. 응답은 전체 프로필(`ProfileResponse`)을 반환한다.
 
@@ -282,7 +290,7 @@ public class ApiResponse<T> {
 #### `DELETE /api/v1/users/me` — 회원 탈퇴 [v2]
 - Auth: ✅
 - `is_active = false` 소프트 딜리트, 이메일/닉네임 재사용 불가
-- 필드: Swagger UI의 `user-service` 명세 · 스냅샷 [`docs/api/openapi/user-service.json`](../api/openapi/user-service.json)
+- 필드 · 오류 응답: Swagger UI의 `user-service` 명세 · 스냅샷 [`docs/api/openapi/user-service.json`](../api/openapi/user-service.json)
 
 - 성공 응답: `200`
 
@@ -295,7 +303,7 @@ public class ApiResponse<T> {
 #### `POST /api/v1/challenges` — 챌린지 생성
 - Auth: ✅
 - MVP 값 제약 (#160)
-- 필드: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
+- 필드 · 오류 응답: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
 
 | 필드 | 제약 |
 |---|---|
@@ -328,7 +336,7 @@ public class ApiResponse<T> {
 - Auth: ✅
 - Query: `page`(기본 0), `size`(기본 20), `keyword`, `categoryCode`(반복 · `categoryCode[]` 반복), `sort`(`LATEST`/`IMMINENT`/`POPULAR`)
   - 빈 `page` · `size`는 기본값, 앞뒤 공백은 지운다. 공백뿐인 `page` · `size`는 400. 공백뿐인 `sort`는 값 없음
-- 필드: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
+- 필드 · 오류 응답: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
 
 > MVP: `status`는 `WAITING`으로 고정되며 쿼리 파라미터로 변경할 수 없다. 진행 중인 챌린지(ACTIVE)는 목록에 노출되지 않는다.
 > `keyword`, `categoryCode`, 정렬 옵션은 #120에서 Querydsl 동적 쿼리와 함께 구현했다.
@@ -336,7 +344,7 @@ public class ApiResponse<T> {
 
 - 성공 응답: `200`
 
-**Error** — `400 VALIDATION_FAILED`, 첫 오류 하나가 최상위 `message`(#225). page와 size를 모두 숫자로 바꾼 뒤 범위를 본다
+**쿼리 오류 문구**(#225) — `400 VALIDATION_FAILED`, 첫 오류 하나가 최상위 `message`. page와 size를 모두 숫자로 바꾼 뒤 범위를 본다
 - page · size — "page는 숫자여야 합니다." · "page는 0 이상이어야 합니다." · "page는 필수입니다."(공백뿐), size도 같은 형식("size는 1 이상이어야 합니다.")
 - sort — "sort는 LATEST, IMMINENT, POPULAR 중 하나여야 합니다."
 
@@ -345,11 +353,11 @@ public class ApiResponse<T> {
 #### `GET /api/v1/challenges/me` — 내 챌린지 목록
 - Auth: ✅
 - Query: 공개 목록과 같다(`page` · `size` · `keyword` · `categoryCode`) + `status`(`WAITING`/`ACTIVE`/`ENDED`), `sort`(내 챌린지 정렬)
-- 필드: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
+- 필드 · 오류 응답: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
 
 - 성공 응답: `200` — 위와 동일한 페이징 구조
 
-**Error** — `400 VALIDATION_FAILED`, 첫 오류 하나가 최상위 `message`. 순서: page · size → status → sort
+**쿼리 오류 문구**(#225) — `400 VALIDATION_FAILED`, 첫 오류 하나가 최상위 `message`. 순서: page · size → status → sort
 - page · size — 공개 목록과 같다 / status — "status는 WAITING, ACTIVE, ENDED 중 하나여야 합니다." / sort — 허용값 목록 문구
 - `status=ENDED&sort=END_IMMINENT` — 조회 규칙이라 서비스가 거부한다. "종료 임박순은 종료된 챌린지와 함께 조회할 수 없습니다."
 <!-- TODO: 후속 이슈 - status 필터, myStatus(ACTIVE/LEFT) 필드 추가 필요 -->
@@ -358,7 +366,7 @@ public class ApiResponse<T> {
 
 #### `GET /api/v1/challenges/{challengeId}` — 챌린지 상세 조회
 - Auth: ✅
-- 필드: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
+- 필드 · 오류 응답: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
 
 - 성공 응답: `200`
 
@@ -368,7 +376,7 @@ public class ApiResponse<T> {
 - Auth: ✅ (LEADER만)
 - 수정 정책은 필드 유형과 활성 멤버 수에 따라 달라진다.
 - 상세 정책: `docs/requirements/challenge-update-policy.md`
-- 필드: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
+- 필드 · 오류 응답: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
 
 **isPublic 수정 정책**
 
@@ -408,14 +416,9 @@ public class ApiResponse<T> {
 - 저장 key 규칙: `challenge-images/{yyyy}/{MM}/{uuid}.{ext}` (매 업로드마다 새 key 발급 → 이전 객체는 트랜잭션 커밋 이후 best-effort 삭제)
 - 응답은 갱신된 챌린지 상세(`imageUrl` 포함)
 - 구현 이슈: #142
-- 필드: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
+- 필드 · 오류 응답: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
 
 - 성공 응답: `200`
-
-**Error**
-- `403 NOT_CHALLENGE_MEMBER` — 챌린지 멤버가 아님
-- `403 FORBIDDEN` — 방장이 아님
-- `400 EMPTY_FILE` / `400 UNSUPPORTED_IMAGE_TYPE` / `400 FILE_SIZE_EXCEEDED`
 
 ---
 
@@ -424,7 +427,7 @@ public class ApiResponse<T> {
 - DB의 `image_url`/`image_object_key`를 NULL로 변경하고, 트랜잭션 커밋 이후 storage 객체를 best-effort 삭제한다.
 - 응답은 갱신된 챌린지 상세(`imageUrl`은 `null`)
 - 구현 이슈: #142
-- 필드: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
+- 필드 · 오류 응답: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
 
 - 성공 응답: `200`
 
@@ -457,7 +460,7 @@ public class ApiResponse<T> {
 - Auth: ✅
 - 이전에 탈퇴한 공개 대기 챌린지도 재참여 가능 (정원·상태·강퇴 여부 검증)
 - 재참여 시 이전 수행 기록은 유지되며 기존 멤버십 행의 상태와 참여 시각을 갱신
-- 필드: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
+- 필드 · 오류 응답: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
 
 - 성공 응답: `201`
 
@@ -481,7 +484,7 @@ public class ApiResponse<T> {
 
 #### `POST /api/v1/challenges/{challengeId}/members/me/leave` — 챌린지 탈퇴
 - Auth: ✅
-- 필드: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
+- 필드 · 오류 응답: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
 
 - 성공 응답: `200`
 
@@ -515,12 +518,12 @@ public class ApiResponse<T> {
 - Auth: ✅ 활성 멤버만 조회
 - 인정 횟수 내림차순 공동 등수. 동점 나열은 last_completed_at 오름차순(NULL 마지막), 이후 userId.
 - #61: 응답의 achievementRate를 정수 acceptedCount로 교체한다.
-- 필드: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
+- 필드 · 오류 응답: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
 
 - Query: `limit`(기본 3, 1~200). 빈 값은 기본값
 - 성공 응답: `200` — 전체 순위(`rankings`)와 내 순위(`myRanking`), 멤버 수(`totalMembers`)
 
-**Error** — `400 VALIDATION_FAILED`, 최상위 `message`
+**쿼리 오류 문구**(#225) — `400 VALIDATION_FAILED`, 최상위 `message`
 - "limit는 숫자여야 합니다." · "limit은 1 이상이어야 합니다." · "limit은 200 이하여야 합니다." · "limit는 필수입니다."(공백뿐)
 
 ---
@@ -532,7 +535,7 @@ public class ApiResponse<T> {
 #### `GET /api/v1/categories` — 카테고리 목록 조회
 - Auth: ✅
 - 챌린지/루틴 생성 화면 카테고리 드롭다운에서 사용한다.
-- 필드: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
+- 필드 · 오류 응답: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
 
 - 성공 응답: `200`
 
@@ -542,7 +545,7 @@ public class ApiResponse<T> {
 
 #### `POST /api/v1/routine-templates` — 루틴 템플릿 생성
 - Auth: ✅
-- 필드: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
+- 필드 · 오류 응답: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
 
 > 템플릿은 **사용자가 저장한 틀 전용**이다. 챌린지 루틴 정의는 challenge-service가 소유하고 템플릿을 만들지 않는다 (ADR-0044, #167).  
 > 선호 수행 시각(`preferredTime`)·선호 요일(`preferredDays`)은 템플릿(정의)이 아니라 루틴 인스턴스 속성이다. 시각은 `POST /api/v1/routines` 또는 `PATCH /api/v1/routines/{routineId}`에서, 선호 요일은 `PATCH`에서 설정한다 (ADR-0035, ADR-0039).  
@@ -553,15 +556,12 @@ public class ApiResponse<T> {
 
 - 성공 응답: `201`
 
-**Error**
-- `400 VALIDATION_FAILED` — 필수 필드 누락 / 유효하지 않은 카테고리 코드 / 스케줄 정합성 위반 (`SPECIFIC_DAYS`는 `daysOfWeek` 필수, `WEEKLY_COUNT`/`MONTHLY_COUNT`는 `targetCount` 필수, `DAILY`는 둘 다 생략) / 유효하지 않은 요일 코드
-
 ---
 
 #### `GET /api/v1/routine-templates` — 내 루틴 템플릿 목록
 - Auth: ✅
 - Query: `categoryCode` (선택)
-- 필드: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
+- 필드 · 오류 응답: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
 
 > 본인의 미삭제 템플릿을 반환한다.  
 > 정렬: 최신 생성 순 (id 내림차순).
@@ -572,45 +572,33 @@ public class ApiResponse<T> {
 
 #### `GET /api/v1/routine-templates/{templateId}` — 루틴 템플릿 상세
 - Auth: ✅ (소유자만)
-- 필드: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
+- 필드 · 오류 응답: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
 
 - 성공 응답: `200`
-
-**Error**
-- `404 ROUTINE_TEMPLATE_NOT_FOUND` — 없거나 삭제된 템플릿
-- `403 FORBIDDEN` — 소유자가 아님
 
 ---
 
 #### `PATCH /api/v1/routine-templates/{templateId}` — 루틴 템플릿 수정
 - Auth: ✅ (소유자만)
-- 필드: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
+- 필드 · 오류 응답: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
 
-- 부분 수정 — 보낸 필드만 변경한다.
+- 부분 수정 — 보낸 필드만 변경한다. 수정할 값이 하나도 없으면 400 `VALIDATION_FAILED`(`data`의 `anyFieldProvided` 키 —
+  `UpdateRoutineTemplateRequest.isAnyFieldProvided`)
 
 > 템플릿은 루틴의 정의(`title`, `categoryCode`, `scheduleType`, `daysOfWeek`, `targetCount`)만 수정한다. 선호 수행 시각·요일은 `PATCH /api/v1/routines/{routineId}`에서 수정한다 (ADR-0035, ADR-0039).  
 > 스케줄은 항상 한 묶음으로 수정한다 — `daysOfWeek`/`targetCount`는 `scheduleType`과 함께만 보낼 수 있고, 유형별 정합성(`SPECIFIC_DAYS`→`daysOfWeek`, `WEEKLY_COUNT`/`MONTHLY_COUNT`→`targetCount`, `DAILY`→둘 다 없음)을 지켜야 한다 (`ck_rt_schedule` 제약 미러링).
 
 - 성공 응답: `200` — 수정 후 전체 템플릿 반환
 
-**Error**
-- `400 VALIDATION_FAILED` — 수정 필드 없음 / 유효하지 않은 카테고리 코드 / 스케줄 정합성 위반
-- `403 FORBIDDEN` — 소유자가 아님
-- `404 ROUTINE_TEMPLATE_NOT_FOUND` — 없거나 삭제된 템플릿
-
 ---
 
 #### `DELETE /api/v1/routine-templates/{templateId}` — 루틴 템플릿 삭제 (소프트)
 - Auth: ✅ (소유자만)
-- 필드: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
+- 필드 · 오류 응답: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
 
 > 물리 삭제하지 않고 `is_deleted = true` + `deleted_at`만 기록한다.
 
 - 성공 응답: `200`
-
-**Error**
-- `403 FORBIDDEN` — 소유자가 아님
-- `404 ROUTINE_TEMPLATE_NOT_FOUND` — 없거나 이미 삭제된 템플릿
 
 > 구현 이슈: #55
 
@@ -620,7 +608,7 @@ public class ApiResponse<T> {
 
 #### `POST /api/v1/routines` — 루틴 시작
 - Auth: ✅
-- 필드: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
+- 필드 · 오류 응답: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
 
 **직접 정의 입력도 가능** — `routineTemplateId` 대신 아래 필드를 보낸다. 둘 다 주거나 둘 다 없으면 400.
 ```json
@@ -645,11 +633,6 @@ public class ApiResponse<T> {
 
 - 성공 응답: `201`
 
-**Error**
-- `400 VALIDATION_FAILED` — 필수 필드 누락 / 종료일 < 시작일 / preferredTime 형식 오류
-- `403 FORBIDDEN` — 본인 소유 템플릿이 아님 / 챌린지 연결 템플릿(챌린지 루틴은 자동 생성)
-- `404 ROUTINE_TEMPLATE_NOT_FOUND` — 없거나 삭제된 템플릿
-
 > 구현 이슈: #56 · #57
 
 ---
@@ -657,14 +640,13 @@ public class ApiResponse<T> {
 #### `GET /api/v1/routines` — 내 루틴 목록
 - Auth: ✅
 - Query: `isActive` (true/false, 선택), `challengeId` (선택)
-- 필드: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
+- 필드 · 오류 응답: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
 
 > 본인 루틴(개인 + 챌린지) 전체를 최신 생성 순(id 내림차순)으로 반환한다. `title`은 기반 템플릿 이름이다.
 
 - 성공 응답: `200`
 
-**Error**
-- `400 VALIDATION_FAILED` — 최상위 `message`
+**쿼리 오류 문구**(#225) — `400 VALIDATION_FAILED`, 최상위 `message`
   - "isActive는 true 또는 false여야 합니다."(대소문자 무시, `yes` · `1`은 거부)
   - "challengeId는 숫자여야 합니다."
   - 공백뿐인 값은 값 없음(필터 없음)으로 본다
@@ -700,7 +682,7 @@ public class ApiResponse<T> {
 
 #### `PATCH /api/v1/routines/{routineId}` — 루틴 정의·기간·선호 설정 수정
 - Auth: ✅
-- 필드: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
+- 필드 · 오류 응답: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
 
 - 모든 필드는 선택이다. 생략 또는 `null`은 기존 값을 유지한다.
 
@@ -722,17 +704,11 @@ public class ApiResponse<T> {
 - 성공 응답: `200` — `message: "루틴이 수정되었습니다."`, `data`는 루틴 생성·목록과 같은 `RoutineResponse`다.
 `categoryCode`, `scheduleType`, `daysOfWeek`, `targetCount`도 루틴 자체 정의로 반환한다.
 
-**Error**
-- `400 VALIDATION_FAILED` — 잘못된 입력 / 해제 옵션 충돌 / 기간 상한 / 마지막 완료일 이전으로 단축 /
-  완료 기록이 있는 루틴의 주기·시작일 수정
-- `403 FORBIDDEN` — 챌린지 루틴 정의·기간 수정
-- `404 ROUTINE_NOT_FOUND` — 없거나 본인 소유가 아닌 루틴
-
 ---
 
 #### `DELETE /api/v1/routines/{routineId}` — 루틴 중단
 - Auth: ✅ (소유자만)
-- 필드: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
+- 필드 · 오류 응답: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
 
 > 물리 삭제하지 않고 `is_active = false`로 전환한다(중단). 이미 중단된 루틴에 대해서도 멱등하게 동작한다.
 > 중단한 루틴은 "오늘 할 일" 파생과 달성률 집계에서 빠지고 완료 이력만 남는다 (ADR-0038).
@@ -742,9 +718,6 @@ public class ApiResponse<T> {
 > 랭킹에서 조용히 이탈하는 통로가 되므로, 챌린지에서 빠지는 수단은 챌린지 탈퇴 하나로 둔다.
 
 - 성공 응답: `200`
-
-**Error**
-- `404 ROUTINE_NOT_FOUND` — 없거나 본인 소유가 아닌 루틴
 
 > 구현 이슈: #56
 
@@ -764,7 +737,7 @@ public class ApiResponse<T> {
 #### `GET /api/v1/routine-executions` — 실행 기록 조회 (완료 + 파생 병합)
 - Auth: ✅
 - Query: `date` (YYYY-MM-DD) **또는** `startDate`+`endDate` (둘 중 하나 필수, 함께 사용 불가, 최대 366일),
-- 필드: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
+- 필드 · 오류 응답: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
   `routineId`(선택), `status`(선택: `PENDING`/`COMPLETED`/`MISSED` — `UNRECORDED`는 받지 않는다, `400 VALIDATION_FAILED`)
 - 입력 오류 — `400 VALIDATION_FAILED`, 첫 오류 하나가 최상위 `message`(#225). 아래 순서로 검사한다
   | 순서 | 문구 | 조건 |
@@ -810,7 +783,7 @@ public class ApiResponse<T> {
 - Auth: ✅
 - Content-Type: `multipart/form-data` — `photo`(파일, 선택), `memo`(텍스트, 선택)
 - `{date}`는 **미래가 아니어야** 하고(지난 날짜 허용 — 백필), 루틴 수행 기간 내·수행 가능 요일이어야 하며,
-- 필드: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
+- 필드 · 오류 응답: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
   이미 완료면 `409 EXECUTION_ALREADY_COMPLETED`
 - 중단한 루틴은 완료할 수 없다 (`400 VALIDATION_FAILED`)
 - **챌린지 루틴** (#58) — 백필은 **오늘 + 지난 3일**(`date >= today - 3`, `Asia/Seoul`)까지만. 개인 루틴은 제한 없음.
@@ -827,7 +800,7 @@ public class ApiResponse<T> {
   | 챌린지 종료 (`ENDED`) | `409 CHALLENGE_ALREADY_ENDED` |
   | 활성 멤버가 아님 (탈퇴) | `403 NOT_CHALLENGE_MEMBER` |
   | 챌린지 없음 | `404 CHALLENGE_NOT_FOUND` |
-  | challenge-service 장애 · 서킷 OPEN | `503 SERVICE_UNAVAILABLE` (날짜 검증보다 먼저) |
+  | challenge-service 장애 · 서킷 OPEN | `503 SERVICE_UNAVAILABLE` (날짜 검증보다 먼저). 서비스 문구는 다시 인증할 수 있는 기간을 알려 주지만 게이트웨이를 거치면 기본 문구다("HTTP 상태코드") |
   | 챌린지 루틴인데 종료일이 비어 있음 (데이터 이상) | `500 INTERNAL_SERVER_ERROR` |
 - 메모: 최대 500자. 사진·메모는 `feed_cards`에서 읽으며 완료 사실에는 중복 저장하지 않는다.
 - 사진: `image/jpeg`·`image/png`·`image/webp`, 5MB 이하, 매직넘버 검증. multipart 전체 요청은 헤더·메모를 포함해 6MB 이하.
@@ -842,7 +815,7 @@ public class ApiResponse<T> {
 - 응답 `status`는 날짜와 무관하게 **`PENDING` 고정**이다. 그 날이 조회에서 어떻게 보이는지는 실행 기록 조회로 확인한다(#221):
   활성 루틴이면 스케줄에 따라 `PENDING`(오늘 · 미래 의무일) · `MISSED`(지난 의무일) · `UNRECORDED`(빈도형 지난 날)이거나
   행이 없다(지정형 비수행 요일). **중단한 루틴이면 파생하지 않으므로 그 날짜의 행이 사라진다**
-- 필드: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
+- 필드 · 오류 응답: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
   카드 삭제 시 리액션도 CASCADE로 삭제하며, 실행 기록은 카드 삭제를 flush한 뒤 삭제한다.
   인증 사진은 카드의 `photo_object_key`를 확보한 뒤 커밋 후 삭제한다. 롤백 시 기존 사진은 유지한다.
 
@@ -853,7 +826,7 @@ public class ApiResponse<T> {
 #### `POST /api/v1/routine-executions/bulk-complete` — 날짜별 다중 완료
 - Auth: ✅
 - Content-Type: `application/json`
-- 필드: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
+- 필드 · 오류 응답: Swagger UI의 `routine-service` 명세 · 스냅샷 [`docs/api/openapi/routine-service.json`](../api/openapi/routine-service.json)
 
 ```json
 {"scheduledDate": "2026-09-13", "routineIds": [12, 34]}
@@ -1302,6 +1275,11 @@ data: {"notificationId":2,"type":"CHALLENGE_EVENT","title":"새 멤버가 참여
 | errorCode | HTTP | 설명 |
 |---|---|---|
 | `VALIDATION_FAILED` | 400 | 유효성 검사 실패 |
+| `BAD_REQUEST` | 400 | 요청 형식 오류 — 깨진 JSON · 타입 오류 · 필수 헤더 · 파라미터 · 파트 누락(#217) |
+| `EXECUTION_BACKFILL_WINDOW_EXCEEDED` | 400 | 챌린지 루틴의 백필 창(오늘 + 지난 3일) 밖 날짜 인증(#58) |
+| `EMPTY_FILE` | 400 | 빈 파일 · 파일 파트 누락 |
+| `UNSUPPORTED_IMAGE_TYPE` | 400 | jpeg · png · webp가 아니거나 파일 시그니처 불일치 |
+| `FILE_SIZE_EXCEEDED` | 400 | 파일 크기 초과(5MB) |
 | `UNAUTHORIZED` | 401 | 토큰 없음 / 만료 |
 | `INVALID_CREDENTIALS` | 401 | 이메일 또는 비밀번호 불일치 |
 | `FORBIDDEN` | 403 | 권한 없음 |
@@ -1315,6 +1293,9 @@ data: {"notificationId":2,"type":"CHALLENGE_EVENT","title":"새 멤버가 참여
 | `EXECUTION_NOT_FOUND` | 404 | 루틴 실행 기록 없음 |
 | `CHAT_ROOM_NOT_FOUND` | 404 | 채팅방 없음 |
 | `NOTIFICATION_NOT_FOUND` | 404 | 알림 없음 |
+| `NOT_FOUND` | 404 | 없는 경로(#217) |
+| `METHOD_NOT_ALLOWED` | 405 | 지원하지 않는 메서드(#217) |
+| `NOT_ACCEPTABLE` | 406 | 요청한 응답 형식을 낼 수 없음(#217) |
 | `EMAIL_ALREADY_EXISTS` | 409 | 이메일 중복 |
 | `NICKNAME_ALREADY_EXISTS` | 409 | 닉네임 중복 |
 | `NICKNAME_CHANGE_COOLDOWN_ACTIVE` | 409 | 닉네임 변경 30일 쿨다운 미경과 |
@@ -1324,6 +1305,9 @@ data: {"notificationId":2,"type":"CHALLENGE_EVENT","title":"새 멤버가 참여
 | `CHALLENGE_ALREADY_ACTIVE` | 409 | 이미 시작된 챌린지 — MVP에서 WAITING 상태가 아닌 챌린지 참여 시도 시 |
 | `CHALLENGE_NOT_STARTED` | 409 | 아직 시작되지 않은 챌린지 |
 | `EXECUTION_ALREADY_COMPLETED` | 409 | 이미 완료된 수행 기록 |
+| `UNSUPPORTED_MEDIA_TYPE` | 415 | 지원하지 않는 요청 형식(#217) |
 | `TOO_MANY_REQUESTS` | 429 | Rate Limit 초과 |
 | `INTERNAL_SERVER_ERROR` | 500 | 서버 내부 오류 |
+| `FILE_UPLOAD_FAILED` | 500 | 파일 읽기 · 저장소 업로드 실패 |
+| `FILE_DELETE_FAILED` | 500 | 저장소 삭제 실패 — 지금 REST 경로는 삭제 실패를 삼켜 응답으로 나가지 않는다 |
 | `SERVICE_UNAVAILABLE` | 503 | 일시적 서버 문제 (Circuit Breaker 등) |

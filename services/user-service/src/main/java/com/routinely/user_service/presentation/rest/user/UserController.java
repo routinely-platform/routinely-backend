@@ -10,6 +10,7 @@ import com.routinely.user_service.application.user.dto.ProfileImageUploadCommand
 import com.routinely.user_service.application.user.dto.ProfileResult;
 import com.routinely.user_service.presentation.rest.user.dto.request.UpdateProfileRequest;
 import com.routinely.user_service.presentation.rest.user.dto.response.ProfileResponse;
+import com.routinely.web.openapi.ApiErrorCode;
 import jakarta.validation.Valid;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -42,6 +43,7 @@ public class UserController {
     }
 
     @GetMapping("/me")
+    @ApiErrorCode(value = ErrorCode.USER_NOT_FOUND, reason = "탈퇴한 사용자의 토큰")
     public ResponseEntity<ApiResponse<ProfileResponse>> getMyProfile(
             @RequestHeader(HeaderConstants.USER_ID) Long userId) {
 
@@ -50,6 +52,10 @@ public class UserController {
     }
 
     @PatchMapping("/me")
+    @ApiErrorCode(value = ErrorCode.USER_NOT_FOUND, reason = "탈퇴한 사용자의 토큰")
+    @ApiErrorCode(value = ErrorCode.NICKNAME_CHANGE_COOLDOWN_ACTIVE,
+            reason = "닉네임을 바꾼 지 쿨다운 기간이 지나지 않았다. data에 남은 일수와 변경 가능 시각")
+    @ApiErrorCode(value = ErrorCode.NICKNAME_ALREADY_EXISTS, reason = "이미 쓰는 닉네임. 동시 변경 경합 포함")
     public ResponseEntity<ApiResponse<ProfileResponse>> updateProfile(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @RequestBody @Valid UpdateProfileRequest request) {
@@ -59,6 +65,7 @@ public class UserController {
     }
 
     @DeleteMapping("/me")
+    @ApiErrorCode(value = ErrorCode.USER_NOT_FOUND, reason = "탈퇴한 사용자의 토큰")
     public ResponseEntity<ApiResponse<Void>> withdraw(
             @RequestHeader(HeaderConstants.USER_ID) Long userId) {
 
@@ -67,6 +74,11 @@ public class UserController {
     }
 
     @PutMapping(value = "/me/profile-image", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ApiErrorCode(value = ErrorCode.EMPTY_FILE, reason = "image 파트가 없거나 빈 파일")
+    @ApiErrorCode(value = ErrorCode.FILE_SIZE_EXCEEDED, reason = "파일 5MB 초과, 또는 multipart 요청 전체 5MB 초과")
+    @ApiErrorCode(value = ErrorCode.UNSUPPORTED_IMAGE_TYPE, reason = "jpeg · png · webp가 아니거나 파일 시그니처가 형식과 다르다")
+    @ApiErrorCode(value = ErrorCode.USER_NOT_FOUND, reason = "탈퇴한 사용자의 토큰")
+    @ApiErrorCode(value = ErrorCode.FILE_UPLOAD_FAILED, reason = "파일을 읽지 못했거나 저장소 업로드 실패")
     // image가 비어 있으면 EMPTY_FILE(400)로 거절한다. @RequestParam(required = true)로 바꾸면 Spring 예외가 되어
     // 응답이 달라지므로 동작은 두고 명세에만 필수로 적는다(#201). springdoc은 @Parameter(required)를 폼 필드에 반영하지 않는다
     @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(
@@ -85,6 +97,7 @@ public class UserController {
     }
 
     @DeleteMapping("/me/profile-image")
+    @ApiErrorCode(value = ErrorCode.USER_NOT_FOUND, reason = "탈퇴한 사용자의 토큰")
     public ResponseEntity<ApiResponse<ProfileResponse>> deleteProfileImage(
             @RequestHeader(HeaderConstants.USER_ID) Long userId) {
 

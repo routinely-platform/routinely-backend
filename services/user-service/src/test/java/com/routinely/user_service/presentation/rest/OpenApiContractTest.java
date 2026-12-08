@@ -5,14 +5,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.routinely.web.openapi.OpenApiAutoConfiguration;
 import com.routinely.web.openapi.OpenApiContract;
 import java.net.http.HttpResponse;
+import java.util.Set;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 /**
  * user-service의 OpenAPI 계약(#201) — 생성 · 유효성 · 기준 스냅샷 비교 · 신뢰 헤더 숨김.
@@ -26,8 +30,17 @@ import org.springframework.test.context.ActiveProfiles;
 @DisplayName("OpenAPI 계약")
 class OpenApiContractTest {
 
+    /** 게이트웨이 공개 경로(JwtAuthenticationFilter.PUBLIC_ENDPOINTS) */
+    private static final Set<String> PUBLIC_ENDPOINTS = Set.of(
+            "POST /api/v1/auth/signup", "POST /api/v1/auth/login",
+            "POST /api/v1/auth/refresh", "POST /api/v1/auth/logout");
+
     @LocalServerPort
     private int port;
+
+    @Autowired
+    @Qualifier("requestMappingHandlerMapping")
+    private RequestMappingHandlerMapping handlerMapping;
 
     @Value("${gateway.secret}")
     private String gatewaySecret;
@@ -66,16 +79,28 @@ class OpenApiContractTest {
 
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"POST /api/v1/auth/signup"})
-    @DisplayName("생성 API는 명세에 201로 적힌다")
+    @DisplayName("생성 API의 성공 응답은 명세에 201 하나로 적힌다")
     void apiDocs_createEndpoints_documented201(String endpoint) {
         String[] methodAndPath = endpoint.split(" ");
-        assertThat(OpenApiContract.responseCodes(apiDocs(), methodAndPath[0], methodAndPath[1])).containsExactly("201");
+        assertThat(OpenApiContract.successResponseCodes(apiDocs(), methodAndPath[0], methodAndPath[1])).containsExactly("201");
     }
 
     @Test
     @DisplayName("이미지 업로드의 image 파트는 명세에서 필수다(동작은 EMPTY_FILE 400으로 거절)")
     void apiDocs_imageUpload_imageRequired() {
         assertThat(OpenApiContract.multipartRequiredFields(apiDocs(), "PUT", "/api/v1/users/me/profile-image")).containsExactly("image");
+    }
+
+    @Test
+    @DisplayName("오류 응답의 errorCode는 ErrorCode에 있고, 응답 상태는 그 코드의 상태와 같다")
+    void apiDocs_errorResponses_matchErrorCode() {
+        OpenApiContract.assertErrorResponsesMatchErrorCode(apiDocs());
+    }
+
+    @Test
+    @DisplayName("공통 오류(401 · 본문 400 · 경로 변수 400)와 선언한 오류가 핸들러마다 빠짐없이 붙는다")
+    void apiDocs_errorResponses_matchHandlers() {
+        OpenApiContract.assertErrorResponsesMatchHandlers(apiDocs(), handlerMapping, PUBLIC_ENDPOINTS);
     }
 
     private String apiDocs() {
