@@ -1,12 +1,14 @@
 package com.routinely.routine_service.presentation.rest.template;
 
 import com.routinely.core.constant.HeaderConstants;
+import com.routinely.core.exception.ErrorCode;
 import com.routinely.core.response.ApiResponse;
 import com.routinely.routine_service.application.template.RoutineTemplateService;
 import com.routinely.routine_service.application.template.dto.RoutineTemplateResult;
 import com.routinely.routine_service.presentation.rest.template.dto.request.CreateRoutineTemplateRequest;
 import com.routinely.routine_service.presentation.rest.template.dto.request.UpdateRoutineTemplateRequest;
 import com.routinely.routine_service.presentation.rest.template.dto.response.RoutineTemplateResponse;
+import com.routinely.web.openapi.ApiErrorCode;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -37,6 +39,7 @@ public class RoutineTemplateController {
 
     @PostMapping
     @ResponseStatus(CREATED) // 명세에 201을 적는다(springdoc은 ResponseEntity.status를 읽지 못한다)
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "없거나 비활성인 카테고리 코드")
     public ResponseEntity<ApiResponse<RoutineTemplateResponse>> createTemplate(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @RequestBody @Valid CreateRoutineTemplateRequest request) {
@@ -60,6 +63,8 @@ public class RoutineTemplateController {
     }
 
     @GetMapping("/{templateId}")
+    @ApiErrorCode(value = ErrorCode.ROUTINE_TEMPLATE_NOT_FOUND, reason = "없거나 소프트 삭제된 템플릿")
+    @ApiErrorCode(value = ErrorCode.FORBIDDEN, reason = "본인의 템플릿이 아니다")
     public ResponseEntity<ApiResponse<RoutineTemplateResponse>> getTemplate(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @PathVariable Long templateId) {
@@ -69,6 +74,9 @@ public class RoutineTemplateController {
     }
 
     @PatchMapping("/{templateId}")
+    @ApiErrorCode(value = ErrorCode.ROUTINE_TEMPLATE_NOT_FOUND, reason = "없거나 소프트 삭제된 템플릿")
+    @ApiErrorCode(value = ErrorCode.FORBIDDEN, reason = "본인의 템플릿이 아니다")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "없거나 비활성인 카테고리 코드")
     public ResponseEntity<ApiResponse<RoutineTemplateResponse>> updateTemplate(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @PathVariable Long templateId,
@@ -79,6 +87,8 @@ public class RoutineTemplateController {
     }
 
     @DeleteMapping("/{templateId}")
+    @ApiErrorCode(value = ErrorCode.ROUTINE_TEMPLATE_NOT_FOUND, reason = "없거나 소프트 삭제된 템플릿")
+    @ApiErrorCode(value = ErrorCode.FORBIDDEN, reason = "본인의 템플릿이 아니다")
     public ResponseEntity<ApiResponse<Void>> deleteTemplate(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @PathVariable Long templateId) {

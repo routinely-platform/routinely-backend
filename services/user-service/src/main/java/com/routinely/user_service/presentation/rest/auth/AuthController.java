@@ -11,6 +11,7 @@ import com.routinely.user_service.presentation.rest.auth.dto.request.LoginReques
 import com.routinely.user_service.presentation.rest.auth.dto.request.SignUpRequest;
 import com.routinely.user_service.presentation.rest.auth.dto.response.AuthSessionResponse;
 import com.routinely.user_service.presentation.rest.auth.dto.response.UserResponse;
+import com.routinely.web.openapi.ApiErrorCode;
 import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpHeaders;
@@ -42,6 +43,8 @@ public class AuthController {
     }
 
     @PostMapping("/signup")
+    @ApiErrorCode(value = ErrorCode.EMAIL_ALREADY_EXISTS, reason = "이미 가입된 이메일. 동시 가입 경합 포함")
+    @ApiErrorCode(value = ErrorCode.NICKNAME_ALREADY_EXISTS, reason = "이미 쓰는 닉네임. 동시 가입 경합 포함")
     @ResponseStatus(HttpStatus.CREATED) // 명세에 201을 적는다(springdoc은 ResponseEntity.status를 읽지 못한다)
     public ResponseEntity<ApiResponse<UserResponse>> signUp(
             @RequestBody @Valid SignUpRequest request) {
@@ -52,6 +55,7 @@ public class AuthController {
     }
 
     @PostMapping("/login")
+    @ApiErrorCode(value = ErrorCode.INVALID_CREDENTIALS, reason = "없는 이메일 · 탈퇴한 사용자 · 비밀번호 불일치를 구분하지 않는다")
     public ResponseEntity<ApiResponse<AuthSessionResponse>> login(
             @RequestBody @Valid LoginRequest request) {
 
@@ -63,6 +67,10 @@ public class AuthController {
     }
 
     @PostMapping("/refresh")
+    // 공개 경로라 401이 자동으로 붙지 않는다 — 리프레시 토큰 오류는 선언한다
+    @ApiErrorCode(value = ErrorCode.UNAUTHORIZED, reason = "refresh_token 쿠키가 없다")
+    @ApiErrorCode(value = ErrorCode.UNAUTHORIZED, reason = "없는 토큰이거나 이미 쓴 토큰(재사용)")
+    @ApiErrorCode(value = ErrorCode.UNAUTHORIZED, reason = "탈퇴한 사용자")
     public ResponseEntity<ApiResponse<AuthSessionResponse>> refresh(
             @CookieValue(name = REFRESH_TOKEN_COOKIE, required = false) String refreshToken) {
 

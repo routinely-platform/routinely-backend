@@ -22,6 +22,7 @@ import com.routinely.core.constant.HeaderConstants;
 import com.routinely.core.exception.BusinessException;
 import com.routinely.core.exception.ErrorCode;
 import com.routinely.core.response.ApiResponse;
+import com.routinely.web.openapi.ApiErrorCode;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.MediaType;
@@ -69,6 +70,8 @@ public class ChallengeController {
     }
 
     @PostMapping
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "없거나 비활성인 카테고리 코드")
+    @ApiErrorCode(value = ErrorCode.SERVICE_UNAVAILABLE, reason = "routine-service에 활성 카테고리를 확인할 수 없다(Fail Closed)")
     @ResponseStatus(CREATED) // 명세에 201을 적는다(springdoc은 ResponseEntity.status를 읽지 못한다). 실제 상태는 아래 ResponseEntity
     public ResponseEntity<ApiResponse<ChallengeResponse>> createChallenge(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
@@ -80,6 +83,14 @@ public class ChallengeController {
     }
 
     @PatchMapping("/{id}")
+    @ApiErrorCode(ErrorCode.CHALLENGE_NOT_FOUND)
+    @ApiErrorCode(ErrorCode.NOT_CHALLENGE_MEMBER)
+    @ApiErrorCode(value = ErrorCode.FORBIDDEN, reason = "방장이 아니다")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "공개 여부 외의 값을 바꾸는데 대기 중(WAITING)인 챌린지가 아니다")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "종료된 챌린지에 공개 여부를 보낸다(지금과 같은 값이어도 거절)")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "시작일이 오늘보다 이전")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "다른 멤버가 있는데 제목 · 루틴 제목 · 시작일 · 종료일을 바꾸거나 최대 인원을 줄이려 한다")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "바꾼 뒤 종료일이 시작일보다 빠르거나 기간 상한을 넘는다. 한쪽 날짜만 보내도 저장된 다른 쪽과 합쳐 본다")
     public ResponseEntity<ApiResponse<ChallengeResponse>> updateChallenge(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @RequestBody @Valid UpdateChallengeRequest request,
@@ -90,6 +101,9 @@ public class ChallengeController {
     }
 
     @GetMapping("/me")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "page · size가 공백뿐이거나 숫자가 아니거나, page < 0 · size < 1")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "status · sort가 허용 값이 아니다")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "종료 임박순(END_IMMINENT)을 ENDED 상태와 함께 조회한다")
     public ResponseEntity<ApiResponse<ChallengeListResponse>> getMyJoinedChallenges(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @RequestParam(defaultValue = "0") String page,
@@ -106,6 +120,8 @@ public class ChallengeController {
     }
 
     @GetMapping
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "page · size가 공백뿐이거나 숫자가 아니거나, page < 0 · size < 1")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "sort가 허용 값이 아니다")
     public ResponseEntity<ApiResponse<ChallengeListResponse>> getPublicChallenges(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @RequestParam(defaultValue = "0") String page,
@@ -121,6 +137,8 @@ public class ChallengeController {
     }
 
     @GetMapping("/{id}")
+    @ApiErrorCode(ErrorCode.CHALLENGE_NOT_FOUND)
+    @ApiErrorCode(ErrorCode.NOT_CHALLENGE_MEMBER)
     public ResponseEntity<ApiResponse<ChallengeDetailResponse>> getChallengeDetail(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @PathVariable Long id) {
@@ -130,6 +148,9 @@ public class ChallengeController {
     }
 
     @GetMapping("/{id}/ranking")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "limit이 공백뿐이거나 숫자가 아니거나 1~최대값 밖이다")
+    @ApiErrorCode(ErrorCode.CHALLENGE_NOT_FOUND)
+    @ApiErrorCode(ErrorCode.NOT_CHALLENGE_MEMBER)
     public ResponseEntity<ApiResponse<ChallengeRankingResponse>> getChallengeRanking(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @PathVariable Long id,
@@ -141,6 +162,12 @@ public class ChallengeController {
     }
 
     @PostMapping("/{challengeId}/members")
+    @ApiErrorCode(ErrorCode.CHALLENGE_NOT_FOUND)
+    @ApiErrorCode(value = ErrorCode.FORBIDDEN, reason = "비공개 챌린지")
+    @ApiErrorCode(ErrorCode.CHALLENGE_MEMBER_EXPELLED)
+    @ApiErrorCode(value = ErrorCode.CHALLENGE_ALREADY_ACTIVE, reason = "이미 시작했거나 종료된 챌린지")
+    @ApiErrorCode(ErrorCode.CHALLENGE_ALREADY_JOINED)
+    @ApiErrorCode(ErrorCode.CHALLENGE_FULL)
     @ResponseStatus(CREATED)
     public ResponseEntity<ApiResponse<ChallengeMemberResponse>> joinChallenge(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
@@ -152,6 +179,8 @@ public class ChallengeController {
     }
 
     @PostMapping("/{challengeId}/members/me/leave")
+    @ApiErrorCode(ErrorCode.CHALLENGE_NOT_FOUND)
+    @ApiErrorCode(ErrorCode.NOT_CHALLENGE_MEMBER)
     public ResponseEntity<ApiResponse<Void>> leaveChallenge(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @PathVariable Long challengeId) {
@@ -161,6 +190,13 @@ public class ChallengeController {
     }
 
     @PutMapping(value = "/{challengeId}/image", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ApiErrorCode(value = ErrorCode.EMPTY_FILE, reason = "image 파트가 없거나 빈 파일")
+    @ApiErrorCode(value = ErrorCode.FILE_SIZE_EXCEEDED, reason = "파일 5MB 초과, 또는 multipart 요청 전체 5MB 초과")
+    @ApiErrorCode(ErrorCode.CHALLENGE_NOT_FOUND)
+    @ApiErrorCode(value = ErrorCode.NOT_CHALLENGE_MEMBER, reason = "챌린지 멤버가 아니다. 변경 뒤 상세를 다시 읽는 사이 나간 경우 포함")
+    @ApiErrorCode(value = ErrorCode.FORBIDDEN, reason = "방장이 아니다")
+    @ApiErrorCode(value = ErrorCode.UNSUPPORTED_IMAGE_TYPE, reason = "jpeg · png · webp가 아니거나 파일 시그니처가 형식과 다르다")
+    @ApiErrorCode(value = ErrorCode.FILE_UPLOAD_FAILED, reason = "파일을 읽지 못했거나 저장소 업로드 실패")
     // image가 비어 있으면 EMPTY_FILE(400)로 거절한다. @RequestParam(required = true)로 바꾸면 Spring 예외가 되어
     // 응답이 달라지므로 동작은 두고 명세에만 필수로 적는다(#201). springdoc은 @Parameter(required)를 폼 필드에 반영하지 않는다
     @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(
@@ -180,6 +216,9 @@ public class ChallengeController {
     }
 
     @DeleteMapping("/{challengeId}/image")
+    @ApiErrorCode(ErrorCode.CHALLENGE_NOT_FOUND)
+    @ApiErrorCode(value = ErrorCode.NOT_CHALLENGE_MEMBER, reason = "챌린지 멤버가 아니다. 변경 뒤 상세를 다시 읽는 사이 나간 경우 포함")
+    @ApiErrorCode(value = ErrorCode.FORBIDDEN, reason = "방장이 아니다")
     public ResponseEntity<ApiResponse<ChallengeDetailResponse>> deleteChallengeImage(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @PathVariable Long challengeId) {

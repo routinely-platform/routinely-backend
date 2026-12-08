@@ -2,12 +2,14 @@ package com.routinely.routine_service.presentation.rest.routine;
 
 import com.routinely.core.constant.HeaderConstants;
 import com.routinely.core.exception.BusinessException;
+import com.routinely.core.exception.ErrorCode;
 import com.routinely.core.response.ApiResponse;
 import com.routinely.routine_service.application.routine.RoutineService;
 import com.routinely.routine_service.application.routine.dto.RoutineResult;
 import com.routinely.routine_service.presentation.rest.routine.dto.RoutineDto;
 import com.routinely.routine_service.presentation.rest.routine.dto.request.StartRoutineRequest;
 import com.routinely.routine_service.presentation.rest.routine.dto.response.RoutineResponse;
+import com.routinely.web.openapi.ApiErrorCode;
 import jakarta.validation.Valid;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
@@ -38,6 +40,9 @@ public class RoutineController {
 
     @PostMapping
     @ResponseStatus(CREATED) // 명세에 201을 적는다(springdoc은 ResponseEntity.status를 읽지 못한다)
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "직접 입력한 카테고리 코드가 없거나 비활성")
+    @ApiErrorCode(value = ErrorCode.ROUTINE_TEMPLATE_NOT_FOUND, reason = "템플릿으로 시작할 때, 템플릿이 없거나 소프트 삭제됐다")
+    @ApiErrorCode(value = ErrorCode.FORBIDDEN, reason = "본인의 템플릿이 아니다")
     public ResponseEntity<ApiResponse<RoutineResponse>> startRoutine(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @RequestBody @Valid StartRoutineRequest request) {
@@ -48,6 +53,8 @@ public class RoutineController {
     }
 
     @GetMapping
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "isActive가 true · false가 아니다")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "challengeId가 숫자가 아니다")
     public ResponseEntity<ApiResponse<List<RoutineResponse>>> getMyRoutines(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @RequestParam(required = false) @Nullable String isActive,
@@ -63,6 +70,12 @@ public class RoutineController {
     }
 
     @PatchMapping("/{routineId}")
+    @ApiErrorCode(value = ErrorCode.ROUTINE_NOT_FOUND, reason = "없거나 본인의 루틴이 아니다")
+    @ApiErrorCode(value = ErrorCode.FORBIDDEN, reason = "챌린지 루틴의 정의 · 기간을 바꾸려 한다")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "완료 기록이 있는 루틴의 주기 · 시작일을 바꾸려 한다")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "없거나 비활성인 카테고리 코드")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "종료일이 시작일 이전이거나 시작일 포함 366일을 넘는다")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED, reason = "종료일이 마지막 완료일보다 빠르다")
     public ResponseEntity<ApiResponse<RoutineResponse>> updateRoutine(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @PathVariable Long routineId,
@@ -72,6 +85,8 @@ public class RoutineController {
     }
 
     @DeleteMapping("/{routineId}")
+    @ApiErrorCode(value = ErrorCode.ROUTINE_NOT_FOUND, reason = "없거나 본인의 루틴이 아니다")
+    @ApiErrorCode(value = ErrorCode.FORBIDDEN, reason = "챌린지 루틴은 중단하지 않고 챌린지에서 탈퇴한다")
     public ResponseEntity<ApiResponse<Void>> stopRoutine(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
             @PathVariable Long routineId) {
