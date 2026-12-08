@@ -1,21 +1,33 @@
 package com.routinely.challenge_service.infrastructure.kafka;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.routinely.challenge_service.domain.inbox.ChallengeInbox;
 import com.routinely.challenge_service.domain.inbox.ChallengeInboxRepository;
+import com.routinely.core.exception.BusinessException;
+import com.routinely.core.exception.ErrorCode;
 import com.routinely.core.time.RoutinelyClocks;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.dao.QueryTimeoutException;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 import static org.assertj.core.api.Assertions.*;
 
+@ExtendWith(OutputCaptureExtension.class)
 @DisplayName("루틴 랭킹 이벤트 수신")
 class ChallengeRankingInboxConsumerTest {
     private static final Clock CLOCK =
@@ -30,8 +42,8 @@ class ChallengeRankingInboxConsumerTest {
     @Test @DisplayName("취소 이벤트를 같은 Inbox 경로에 저장하고 중복 eventId는 건너뛴다")
     void consumeCancelled_storesOnce() {
         when(repository.existsByMessageId("event-1")).thenReturn(false, true);
-        consumer.consumeRoutineExecutionCancelled(EVENT);
-        consumer.consumeRoutineExecutionCancelled(EVENT);
+        consumer.consumeRoutineExecutionCancelled(cancelled(EVENT));
+        consumer.consumeRoutineExecutionCancelled(cancelled(EVENT));
         var captor = ArgumentCaptor.forClass(ChallengeInbox.class);
         verify(repository).save(captor.capture());
         assertThat(captor.getValue().getEventType()).isEqualTo("routine.execution.cancelled");
@@ -43,8 +55,95 @@ class ChallengeRankingInboxConsumerTest {
     @Test @DisplayName("개인 루틴 완료와 취소는 랭킹 Inbox에 넣지 않는다")
     void consume_personal_ignores() {
         String personal = "{\"eventId\":\"personal\",\"challengeId\":null,\"userId\":7}";
-        consumer.consumeRoutineExecutionCompleted(personal);
-        consumer.consumeRoutineExecutionCancelled(personal);
+        consumer.consumeRoutineExecutionCompleted(completed(personal));
+        consumer.consumeRoutineExecutionCancelled(cancelled(personal));
         verifyNoInteractions(repository);
+    }
+
+    @Test @DisplayName("깨진 JSON은 원인 예외를 보존한 형식 오류로 던지고 로그에는 위치와 길이만 남긴다")
+    void consume_unparsable_throwsInvalidMessageWithCause(CapturedOutput output) {
+        String broken = "{\"eventId\":\"event-9\",\"secretMarker\":\"ABC-SECRET\",\"challengeId\":";
+
+        assertThatThrownBy(() -> consumer.consumeRoutineExecutionCompleted(completed(broken)))
+                .isInstanceOf(BusinessException.class)
+                .hasCauseInstanceOf(JsonProcessingException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        assertThat(output.getOut() + output.getErr())
+                .contains("ERROR")
+                .contains("topic: routine.execution.completed", "partition: 2", "offset: 17",
+                        "length: " + broken.length())
+                .doesNotContain("ABC-SECRET")
+                .doesNotContain("event-9");
+        verifyNoInteractions(repository);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "{\"eventId\":\"e\",\"challengeId\":null,\"userId\":7,\"acceptedCount\":3}",
+            "{\"eventId\":\"e\",\"userId\":7,\"reachedAt\":\"2026-09-20T00:00:00Z\"}",
+            "{\"eventId\":\"e\",\"userId\":7,\"revision\":42}"
+    })
+    @DisplayName("challengeId 없이 랭킹 필드가 있으면 개인 이벤트로 건너뛰지 않고 형식 오류로 던진다")
+    void consume_rankingFieldsWithoutChallengeId_throwsInvalidMessage(String message) {
+        assertThatThrownBy(() -> consumer.consumeRoutineExecutionCompleted(completed(message)))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("challengeId")
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        assertThatThrownBy(() -> consumer.consumeRoutineExecutionCancelled(cancelled(message)))
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        verifyNoInteractions(repository);
+    }
+
+    @Test @DisplayName("값이 없는 레코드는 형식 오류로 던진다")
+    void consume_nullValue_throwsInvalidMessage() {
+        assertThatThrownBy(() -> consumer.consumeMemberJoined(joined(null)))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        verifyNoInteractions(repository);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "{\"challengeId\":5,\"userId\":7}",
+            "{\"eventId\":null,\"challengeId\":5,\"userId\":7}",
+            "{\"eventId\":\"  \",\"challengeId\":5,\"userId\":7}"
+    })
+    @DisplayName("eventId가 없거나 공백이면 저장하지 않고 형식 오류로 던진다")
+    void consume_missingEventId_throwsInvalidMessage(String message) {
+        assertThatThrownBy(() -> consumer.consumeMemberJoined(joined(message)))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        assertThatThrownBy(() -> consumer.consumeRoutineExecutionCompleted(completed(message)))
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        verifyNoInteractions(repository);
+    }
+
+    @Test @DisplayName("본문이 JSON null이면 형식 오류로 던진다")
+    void consume_nullBody_throwsInvalidMessage() {
+        assertThatThrownBy(() -> consumer.consumeRoutineExecutionCancelled(cancelled("null")))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        verifyNoInteractions(repository);
+    }
+
+    @Test @DisplayName("Inbox 저장이 DB 오류로 실패하면 원래 예외를 그대로 던져 재시도 대상이 된다")
+    void consume_saveFails_propagatesOriginalException() {
+        when(repository.existsByMessageId("event-1")).thenReturn(false);
+        when(repository.save(any(ChallengeInbox.class))).thenThrow(new QueryTimeoutException("db down"));
+
+        assertThatThrownBy(() -> consumer.consumeRoutineExecutionCompleted(completed(EVENT)))
+                .isInstanceOf(QueryTimeoutException.class);
+    }
+
+    private static ConsumerRecord<String, String> completed(String value) {
+        return new ConsumerRecord<>(KafkaTopic.ROUTINE_EXECUTION_COMPLETED, 2, 17L, "5", value);
+    }
+
+    private static ConsumerRecord<String, String> cancelled(String value) {
+        return new ConsumerRecord<>(KafkaTopic.ROUTINE_EXECUTION_CANCELLED, 2, 17L, "5", value);
+    }
+
+    private static ConsumerRecord<String, String> joined(String value) {
+        return new ConsumerRecord<>(KafkaTopic.CHALLENGE_MEMBER_JOINED, 2, 17L, "5", value);
     }
 }
