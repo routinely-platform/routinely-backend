@@ -3,7 +3,7 @@
 > **이 문서는 그림이 본문이다.** REST API는 OpenAPI 명세(local 게이트웨이 `/swagger-ui.html` · 스냅샷 `docs/api/openapi/`, #201)가 담당하지만 **이벤트와 gRPC는 코드를 다 열어보기
 > 전에는 전경이 보이지 않는다.** 여기서 "누가 무엇을 발행하고 누가 받는가"를 한 장으로 본다.
 >
-> **최종 갱신**: 2026-09-23 · **기준**: #61 Kafka Outbox 구현
+> **최종 갱신**: 2026-12-09 · **기준**: #235 수신 실패 DLT 격리
 >
 > 상세 페이로드는 `docs/requirements/event-spec.md` · `grpc-spec.md`를 본다. 이 문서는 **관계와 상태**만 담는다.
 
@@ -37,6 +37,7 @@ graph LR
   subgraph H["chat-service<br/>(껍데기)"]
     H1[" "]
   end
+  DLT[("{토픽}-dlt<br/>구독자 없음 · 수동 재투입")]
 
   C -- "challenge.started(정의·멤버 포함) ✅" --> R
   C -- "challenge.started 🟡" --> N
@@ -53,16 +54,23 @@ graph LR
   R -- "routine.notification.scheduled 🟡" --> N
   H -- "chat.message.created ⬜" --> H
 
+  R -. "수신 실패 격리 ✅ #235<br/>challenge.started-dlt" .-> DLT
+  C -. "수신 실패 격리 ✅ #235<br/>member.joined · execution.completed · cancelled -dlt" .-> DLT
+
   C -. "gRPC ListCategories ✅" .-> R
   R -. "gRPC CheckMembership 🟡" .-> C
   R -. "gRPC GetChallengeContext ✅" .-> C
   C -. "gRPC 사용자 배치조회 ⬜ #153" .-> U
 
   classDef shell fill:#f5f4ef,stroke:#b8b3a6,stroke-dasharray:4 3
+  classDef dlt fill:#fdecea,stroke:#c0392b
   class N,H shell
+  class DLT dlt
 ```
 
 **점선은 gRPC(동기), 실선은 Kafka(비동기)다.** 회색 점선 박스는 아직 껍데기인 서비스다.
+**붉은 원통(`{토픽}-dlt`)으로 가는 점선**은 예외다 — 도메인 이벤트가 아니라 Inbox에 저장하지 못한 수신 메시지를 컨슈머
+에러 핸들러가 직접(Outbox 없이) 옮기는 격리 경로다(#235).
 
 ---
 
@@ -82,8 +90,12 @@ graph LR
 | **`routine.execution.cancelled`** | Routine | Challenge | `userId` | ✅ |
 | `routine.notification.scheduled` | Routine | Notification | `userId` | 🟡 발행 구현 · #157/#158 추가 배선 예정 |
 | `chat.message.created` | Chat | Chat (전 인스턴스 — **인스턴스마다 다른 그룹**) | `roomId` | ⬜ |
+| `challenge.started-dlt` | Routine (에러 핸들러 직접 발행) | 없음 — 수동 재투입 | 원래 키 | ✅ #235 |
+| `challenge.member.joined-dlt` · `routine.execution.completed-dlt` · `routine.execution.cancelled-dlt` | Challenge (에러 핸들러 직접 발행) | 없음 — 수동 재투입 | 원래 키 | ✅ #235 |
 
 > **모든 발행은 Outbox를 거친다**(ADR-0012). 소비는 Inbox에 적재 후 스케줄러가 처리한다(ADR-0014).
+> **수신 실패 — `{토픽}-dlt`**: Inbox에 저장하지 못한 메시지는 백오프 재시도 뒤 원래 토픽 이름에 `-dlt`를 붙인 토픽으로 격리한다.
+> 구독자는 없다(수동 재투입). 발행은 컨슈머 에러 핸들러가 직접 한다 — Outbox 규칙의 유일한 예외(#235 · ADR-0012 · ADR-0014 개정).
 > **예외 — `chat.message.created`** 는 Inbox를 쓰지 않는다. 공유 Inbox가 다른 인스턴스의 수신을 중복으로 막아 브로드캐스트가 깨진다(ADR-0016 보완 · 2026-09-13).
 
 ### 신설·변경 사항
@@ -106,6 +118,7 @@ completed/cancelled는 같은 스냅샷 계약이며 개인 이벤트는 랭킹 
 | 🔧 | `challenge.member.joined` **구독자** | **Routine 추가**(v2 — `ACTIVE` 재참여 시 루틴 인스턴스 복원) |
 | 🔧 | `challenge.member.joined` **구독자** | **Notification 제거** — 참여 알림은 없다(`policies.md` §8). **Chat은 v2로** — MVP에서는 방이 생기기 전에만 참여가 일어난다 (2026-09-13) |
 | 🔧 | `challenge.member.left` **구독자** | **Notification 추가** — `newLeaderUserId`가 있으면 새 방장에게 `CHALLENGE_EVENT` (2026-09-13) |
+| ✅ #235 | **`{토픽}-dlt`** (routine · challenge가 소비하는 토픽 전부) | Inbox 저장 실패가 기본 에러 핸들러에서 **로그만 남고 유실**됐다. 백오프 6회 뒤, 형식 오류는 즉시 원문을 DLT로 옮기고 그 뒤에만 오프셋을 넘긴다 |
 | 🔧 | `routine.execution.completed` **구독자** | **Notification 제거** — 보낼지는 발송 직전 gRPC `CheckNotificationDue`로 묻는다 (ADR-0045) |
 
 ---
@@ -176,6 +189,38 @@ sequenceDiagram
   R-->>C: routine.execution.cancelled ✅
   Note over C: revision 비교 → summary 갱신
   C->>Rd: ZADD (갱신)
+```
+
+### 4-1-1. 수신 실패 — Inbox 저장이 안 될 때 (#235)
+
+리스너가 Inbox에 저장하지 못하면 오프셋을 넘기기 전에 원문을 DLT로 옮긴다. 아래는 4-1의 `routine.execution.completed`
+수신을 예로 들지만, routine · challenge가 소비하는 토픽 전부가 같은 에러 핸들러를 쓴다.
+
+```mermaid
+sequenceDiagram
+  participant K as Kafka (원래 토픽)
+  participant L as 리스너 (Inbox 저장)
+  participant E as 에러 핸들러
+  participant D as 토픽-dlt
+
+  K->>L: 레코드 (offset n)
+  alt 형식 오류 — 깨진 JSON · 빈 본문 · eventId 없음 · challengeId 없이 랭킹 필드
+    L--xE: INVALID_EVENT_MESSAGE
+    Note over E: 재시도 0회
+  else 일시 장애 — DB 연결 · 타임아웃
+    L--xE: 원래 예외
+    Note over E,L: 1s → 2s → … → 최대 30s, 6회 다시 시도<br/>(컨슈머 스레드가 잠든다)
+    opt 도중에 성공
+      E->>K: offset n+1 커밋 — DLT 없음
+    end
+  end
+  E->>D: 원문 + 원래 키 + 원래 위치 · 예외 헤더 (스택 트레이스 헤더 제외)
+  alt 발행 성공
+    Note over E: routinely.kafka.dlt +1 · ERROR 로그(스택 포함)
+    E->>K: offset n+1 커밋
+  else 발행 실패 (토픽 · 권한 없음)
+    Note over E,K: 커밋하지 않는다 → offset n을 다시 읽는다<br/>메시지는 잃지 않지만 파티션이 멈춘다
+  end
 ```
 
 ### 4-2. 방장 탈퇴 — 승계 / 삭제

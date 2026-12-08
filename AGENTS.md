@@ -252,6 +252,15 @@ Controller·Config `@RequiredArgsConstructor`
 ### Kafka / Outbox
 
 - **`kafkaTemplate.send()`를 직접 호출하지 않는다.** 반드시 Outbox 테이블을 경유한다.
+  - **예외 하나 — 수신 실패 격리(DLT).** 컨슈머 에러 핸들러의 `DeadLetterPublishingRecoverer`만 직접 발행한다.
+    도메인 변경이 없는 경로이고, 실패 원인이 DB 장애면 DB 경유 격리도 막히기 때문이다(#235 · ADR-0012 개정)
+- **Kafka 리스너를 둔 서비스는 `KafkaConsumerErrorConfig`(백오프 + `{토픽}-dlt`)를 둔다.** 기본 에러 핸들러는
+  지연 없이 10회 뒤 로그만 남기고 오프셋을 넘긴다. 형식 오류는 `ErrorCode.INVALID_EVENT_MESSAGE`로 던져 바로 격리한다.
+  예외 — 브로드캐스트 리스너(`chat.message.created`)는 DLT를 붙이지 않는다(ADR-0016)
+  - 이 핸들러 빈은 Boot **기본 컨테이너 팩토리**에 붙어 그 서비스의 리스너 전부가 공유한다. 새 리스너는 따로 설정할 것이 없다.
+    **DLT를 붙이면 안 되는 리스너가 같은 서비스에 생기면** 그 리스너만 별도 컨테이너 팩토리(`containerFactory` 지정)로 분리한다
+  - 형식 오류 로그에는 토픽 · 파티션 · 오프셋 · 길이만 남긴다. **원문(과 본문 조각이 든 Jackson 예외)은 로그에 찍지 않는다** — 원문은 DLT에 남는다
+  - DLT 토픽 생성 · 쓰기 권한은 배포 전제다(ADR-0014 개정)
 - 도메인 저장과 Outbox INSERT는 **같은 `@Transactional` 안에서** 수행한다.
 - 토픽명·헤더 키는 `common-core`의 `KafkaTopics`, `HeaderConstants` 인터페이스로 관리한다.
   → `docs/conventions/outbox-pattern.md`
