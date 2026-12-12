@@ -42,6 +42,9 @@ Routinely의 Kafka 이벤트 파이프라인 복원력은 **Producer는 Outbox, 
 - **@RetryableTopic** — 처리 실패 시 retry 토픽 기반 자동 재시도 (개념은 §2)
 - **DLT (Dead Letter Topic)** — 최종 실패 메시지를 별도 토픽으로 격리 (개념은 §4)
 
+> **2026-12-09 개정(#235)** — DLT를 **수신(Inbox 저장) 단계에 한해** 도입했다. 처리 단계의 최종 실패 격리는
+> 여전히 Inbox `FAILED`다. 아래 [개정 — 수신 실패는 DLT로 격리한다](#개정-2026-12-09-235--수신-실패는-dlt로-격리한다) 참고.
+>
 > 아래 §2·§4는 **미채택 대안**의 개념 설명으로 남겨둔다. 실제 구현은 Inbox B 방식이며,
 > `@RetryableTopic`·DLT의 역할(재시도·최종 실패 격리)을 Inbox 상태 모델(`RECEIVED`/`retry_count`/`FAILED`)이
 > 대체한다. 채택 근거는 아래 [구현 현황](#구현-현황--채택-inbox-수신처리-분리b-방식) 절 참고.
@@ -269,7 +272,9 @@ public void handleDlt(RoutineCompletedEvent event, @Header(KafkaHeaders.ORIGINAL
 ## 구현 현황 — 채택: Inbox 수신·처리 분리(B 방식)
 
 위 4가지는 설계 옵션이며, **실제 채택된 Consumer 복원력 전략은 Inbox B 방식(수신·처리 분리)** 하나로 수렴했다.
-`@RetryableTopic`/DLT는 코드에 도입하지 않았고, 그 역할을 Inbox 상태 모델이 대신한다.
+**처리 단계**에는 `@RetryableTopic`/DLT를 도입하지 않았고, 그 역할을 Inbox 상태 모델이 대신한다.
+**수신 단계(Inbox 저장)** 에는 2026-12-09 개정(#235)으로 블로킹 백오프 + DLT를 붙였다 — `@RetryableTopic`은 여전히 쓰지 않는다.
+아래 [개정](#개정-2026-12-09-235--수신-실패는-dlt로-격리한다) 절 참고.
 
 ### 왜 @RetryableTopic/DLT 대신 Inbox 스케줄러 재시도인가
 
@@ -292,16 +297,73 @@ public void handleDlt(RoutineCompletedEvent event, @Header(KafkaHeaders.ORIGINAL
 
 ### 서비스별 적용
 
-| 서비스 | Consumer (저장 전용) | Scheduler (처리) | 소비 이벤트 |
-|---|---|---|---|
-| routine-service | 없음 (`challenge.created` 소비 제거, ADR-0044 · #167) | `RoutineInboxScheduler` | 없음 — #157 · #158이 `challenge.started` · `challenge.member.left`를 붙인다 |
-| challenge-service (#48) | `ChallengeRankingInboxConsumer` | `ChallengeInboxScheduler` | `challenge.member.joined`, `routine.execution.completed` |
+| 서비스 | Consumer (저장 전용) | Scheduler (처리) | 소비 이벤트 | 수신 실패 격리 (#235) |
+|---|---|---|---|---|
+| routine-service | `ChallengeStartedConsumer` (#157) | `RoutineInboxScheduler` | `challenge.started` — #158이 `challenge.member.left`를 붙인다 | `KafkaConsumerErrorConfig` → `challenge.started-dlt` |
+| challenge-service (#48) | `ChallengeRankingInboxConsumer` | `ChallengeInboxScheduler` | `challenge.member.joined`, `routine.execution.completed`, `routine.execution.cancelled` | `KafkaConsumerErrorConfig` → 각 `{토픽}-dlt` |
+
+- 같은 서비스의 리스너는 Boot 기본 컨테이너 팩토리 하나를 쓰므로 **에러 핸들러도 하나를 공유한다.** 새 리스너(#158 등)는
+  설정 없이 그대로 백오프 + DLT를 얻는다. DLT를 붙이면 안 되는 리스너(브로드캐스트 등)가 같은 서비스에 생기면 별도
+  컨테이너 팩토리로 분리한다
 
 - 멱등성(수신 중복 `message_id` UNIQUE, 처리 중복 UNIQUE/멱등 연산) 세부는 ADR-0013 참고.
 - 스케줄러 멀티 인스턴스 중복 실행 방지는 ShedLock(Redis) — ADR-0033 참고.
 
 > `@RetryableTopic`/DLT는 향후 "즉시 처리(A 방식)"가 필요한 저비용·무상태 Consumer가 생길 때 재검토할 수 있는
 > 대안으로 남겨둔다. 현재 파이프라인은 처리 비용·실패 격리 요구가 커서 Inbox B 방식이 더 적합하다.
+
+### 개정 (2026-12-09, #235) — 수신 실패는 DLT로 격리한다
+
+Inbox B 방식은 **Inbox에 저장된 뒤**의 실패만 다룬다. 저장 자체가 실패하면 Inbox 행이 없어 스케줄러가 복구할 수 없다.
+그런데 에러 핸들러를 따로 두지 않아 Spring Kafka 기본값(`FixedBackOff(0, 9)` — 지연 없이 10회 → 로그만 남기고
+오프셋 커밋)이 적용됐고, **DB가 1~2초만 끊겨도 그 사이 받은 이벤트가 사라졌다.**
+
+| 실패 | 처리 |
+|---|---|
+| 일시 장애(DB 연결 · 타임아웃) | 지수 백오프 1s → ×2 → 최대 30s, **6회**(대기 합계 61s). 블로킹 재시도라 순서를 지킨다. 예외 타입이 바뀌어도 횟수를 이어서 센다 |
+| 형식 오류(깨진 JSON · 빈 본문 · `eventId` 누락 · `challengeId` 없이 랭킹 필드 키가 있는 완료/취소 이벤트) | `ErrorCode.INVALID_EVENT_MESSAGE`로 던지면 **재시도 없이** 격리 |
+| 재시도 소진 · 형식 오류 | `DeadLetterPublishingRecoverer` → **`{원래 토픽}-dlt`**, 파티션 미지정(원래 키로 프로듀서가 선택). **DLT 발행이 성공해야만 원래 오프셋 커밋** |
+
+- 구현: 서비스마다 `infrastructure/kafka/KafkaConsumerErrorConfig`(`DefaultErrorHandler` 빈 하나 — Boot가 기본 컨테이너 팩토리에 붙인다)
+- 지표: `routinely.kafka.dlt`(`service` · `topic`) — DLT 발행이 성공한 뒤에만 센다
+- 판정: `BusinessException.isCausedBy(예외, INVALID_EVENT_MESSAGE)` — 컨테이너가 감싼 원인 사슬을 따라간다
+- **재시도 횟수는 예외 타입이 바뀌어도 이어서 센다**(`resetStateOnExceptionChange=false`). Spring Kafka 기본값은 같은 레코드에서
+  예외 클래스가 바뀔 때마다 처음부터 다시 세서, DB 예외 두 종류가 번갈아 나면 DLT로 가지 않고 파티션이 계속 멈춘다
+- `@RetryableTopic`(논블로킹)을 고르지 않은 이유: 첫 실패부터 같은 키의 순서가 깨지고 재시도 토픽 · 리스너가 늘어난다.
+  저장만 하는 리스너의 실패는 대부분 DB 장애라 뒤 메시지도 어차피 저장할 수 없다
+- 브로드캐스트 리스너(`chat.message.created`)는 여전히 DLT를 붙이지 않는다(ADR-0016)
+- **DLT 헤더** — 원래 토픽 · 파티션 · 오프셋 · 예외 클래스 · 메시지는 붙이고 **스택 트레이스 헤더는 뺀다.** 레코드를 수 KB씩
+  키우기 때문이다. 스택은 격리 시점의 `ERROR` 로그(`[DLT] 수신 메시지 격리`)에 남는다. **형식 오류는 예외** — 원인 사슬의
+  Jackson 예외 메시지에 본문 조각이 들어가므로 격리 로그(`[DLT] 형식 오류 메시지 격리`)에 원인 사슬의 클래스명과 리스너가 쓴
+  고정 사유만 남기고 예외 객체는 넘기지 않는다
+- **형식 오류 로그** — 리스너는 토픽 · 파티션 · 오프셋 · 길이만 남긴다. **원문은 DLT에만 둔다** — 로그 보관 범위에 본문을
+  퍼뜨리지 않기 위해서다. Jackson 예외 메시지에도 본문 조각이 들어가므로 리스너는 원인 예외를 찍지 않는다
+- **발행 실패 로그** — Boot 기본 `LoggingProducerListener`는 전송 실패 시 키와 본문을 100자까지 남긴다. 서비스마다
+  `KafkaProducerLogConfig`가 `includeContents=false` 리스너 빈을 두어 DLT · Outbox 발행 실패 로그 모두 토픽 · 예외만 남긴다
+- **`challengeId` 없는 랭킹 이벤트** — 계약상 개인 이벤트는 랭킹 필드(`acceptedCount` · `reachedAt` · `revision`)를 **키째**
+  생략한다. `challengeId`만 빠지고 랭킹 필드 **키**가 있으면(값이 `null`이어도) 개인 이벤트로 건너뛰지 않고 형식 오류로 격리한다.
+  챌린지 이벤트의 `reachedAt`은 0회일 때 키는 있고 값이 `null`이라 값이 아니라 키의 존재로 본다
+- **`eventId` 검사가 먼저** — 모든 토픽의 공통 필수값이라 개인 이벤트 판정보다 먼저 본다. 순서가 반대면 `eventId` 없는
+  개인 이벤트 모양(`{}` 등)이 건너뛰어져 Inbox · DLT 어디에도 남지 않는다
+
+**배포 전제 — DLT 토픽 생성 · 쓰기 권한 · 보존 기간**
+- 브로커 자동 생성(`auto.create.topics.enable`)을 켜거나, `{토픽}-dlt`를 미리 만들고 서비스 계정에 쓰기 권한을 준다.
+  원래 토픽도 지금은 자동 생성에 기대므로, 프로비저닝은 배포 환경을 정할 때 함께 정한다
+- 토픽이 없거나 권한이 없으면 DLT 발행이 실패해 **원래 오프셋이 넘어가지 않고 같은 레코드를 계속 다시 읽는다** — 메시지는
+  잃지 않지만 해당 파티션이 멈춘다
+- **DLT 토픽의 보존 기간(`retention.ms`)은 원래 토픽 이상으로 둔다.** 원문은 로그에 남기지 않고 DLT에만 있으므로, 보존 기간이
+  지나 지워지면 무엇이었는지도 알 수 없게 사라진다. 격리된 메시지는 이 기간 안에 확인하고 재투입한다(`routinely.kafka.dlt` 알람).
+  자동 생성이면 원래 토픽과 같은 브로커 기본값을 받아 조건을 채우고, 원래 토픽만 늘릴 때는 DLT도 함께 늘린다
+
+**제약**
+- 백오프 동안 컨슈머 스레드가 잠든다 — 같은 스레드가 맡은 다른 파티션도 멈춘다. DB 시도가 매번 30s 타임아웃까지 가면
+  DLT까지 약 4분 30초. 한 번의 대기 + 처리는 `max.poll.interval.ms`(기본 5분)보다 짧아야 한다
+- 재시도 횟수는 컨슈머 메모리에 있어 리밸런싱되면 다시 센다. DLT 발행 뒤 원래 오프셋 커밋 전에 종료되면 **DLT에 같은
+  메시지가 중복으로 들어갈 수 있다** — 재투입 시 Inbox `message_id` UNIQUE가 거른다
+- DLT 재투입 대상은 **Inbox에 저장하지 못한 메시지**뿐이다. 이미 `FAILED`인 Inbox 행은 재투입해도 사전 조회에서 걸러져
+  다시 처리되지 않는다 — 그 복구는 Inbox 쪽 절차다
+- DLT로 빠진 메시지는 같은 키의 뒤 메시지보다 늦게 처리된다. 현재 랭킹은 `revision`으로 역순을 흡수한다. 선행 이벤트에
+  의존하는 후속 처리가 생기면 이 선택(일시 장애 무한 재시도로 전환 등)을 다시 본다
 
 ---
 
@@ -322,6 +384,7 @@ public void handleDlt(RoutineCompletedEvent event, @Header(KafkaHeaders.ORIGINAL
 [Consumer Service]  (Inbox 수신·처리 분리 — B 방식)
   1. 이벤트 수신 → inbox에 RECEIVED로 저장만 하고 즉시 오프셋 커밋
      (수신 중복은 message_id UNIQUE로 방어)
+     저장 실패 → 백오프 재시도(6회) → 그래도 실패 · 형식 오류 → {토픽}-dlt 발행 후 오프셋 커밋 (#235)
   2. 폴링 스케줄러가 RECEIVED 건을 독립 트랜잭션으로 처리
   3. 처리 실패 시 → retry_count 증가, RECEIVED 유지 → 다음 폴링에서 재시도 (고정 주기)
   4. retry_count > MAX_RETRY(5) → FAILED로 격리 (같은 테이블에서 조회·수동 복구)

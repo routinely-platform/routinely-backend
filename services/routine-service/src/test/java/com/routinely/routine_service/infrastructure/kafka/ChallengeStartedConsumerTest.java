@@ -1,7 +1,9 @@
 package com.routinely.routine_service.infrastructure.kafka;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.routinely.core.exception.BusinessException;
+import com.routinely.core.exception.ErrorCode;
 import com.routinely.routine_service.domain.inbox.InboxStatus;
 import com.routinely.routine_service.domain.inbox.RoutineInbox;
 import com.routinely.routine_service.domain.inbox.RoutineInboxRepository;
@@ -10,10 +12,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.QueryTimeoutException;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -57,7 +61,7 @@ class ChallengeStartedConsumerTest {
     void consume_success() {
         when(inboxRepository.existsByMessageId("evt-1")).thenReturn(false);
 
-        consumer.consume(MESSAGE);
+        consumer.consume(record(MESSAGE));
 
         ArgumentCaptor<RoutineInbox> captor = ArgumentCaptor.forClass(RoutineInbox.class);
         verify(inboxRepository).save(captor.capture());
@@ -79,7 +83,7 @@ class ChallengeStartedConsumerTest {
                 {"eventId":"evt-2","challengeId":5,"routineTitle":"저녁 러닝 30분","members":[]}""";
         when(inboxRepository.existsByMessageId("evt-2")).thenReturn(false);
 
-        consumer.consume(withoutEndedAt);
+        consumer.consume(record(withoutEndedAt));
 
         verify(inboxRepository).save(any(RoutineInbox.class));
     }
@@ -89,7 +93,7 @@ class ChallengeStartedConsumerTest {
     void consume_duplicate_skipsSave() {
         when(inboxRepository.existsByMessageId("evt-1")).thenReturn(true);
 
-        consumer.consume(MESSAGE);
+        consumer.consume(record(MESSAGE));
 
         verify(inboxRepository, never()).save(any(RoutineInbox.class));
     }
@@ -101,7 +105,7 @@ class ChallengeStartedConsumerTest {
         when(inboxRepository.save(any(RoutineInbox.class)))
                 .thenThrow(new DataIntegrityViolationException("duplicate key"));
 
-        assertThatNoException().isThrownBy(() -> consumer.consume(MESSAGE));
+        assertThatNoException().isThrownBy(() -> consumer.consume(record(MESSAGE)));
     }
 
     @Test
@@ -111,16 +115,18 @@ class ChallengeStartedConsumerTest {
         when(inboxRepository.save(any(RoutineInbox.class)))
                 .thenThrow(new DataIntegrityViolationException("not-null"));
 
-        assertThatThrownBy(() -> consumer.consume(MESSAGE))
+        assertThatThrownBy(() -> consumer.consume(record(MESSAGE)))
                 .isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test
     @DisplayName("JSON으로_읽을_수_없는_메시지는_저장하지_않고_예외를_던진다")
     void consume_unparsable_throwsException() {
-        assertThatThrownBy(() -> consumer.consume("{not-json"))
+        assertThatThrownBy(() -> consumer.consume(record("{not-json")))
                 .isInstanceOf(BusinessException.class)
-                .hasMessageContaining("역직렬화");
+                .hasMessageContaining("역직렬화")
+                .hasCauseInstanceOf(JsonProcessingException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
 
         verify(inboxRepository, never()).save(any(RoutineInbox.class));
     }
@@ -128,23 +134,61 @@ class ChallengeStartedConsumerTest {
     @Test
     @DisplayName("eventId가_없는_메시지는_멱등성_키가_없어_저장하지_않고_예외를_던진다")
     void consume_withoutEventId_throwsException() {
-        assertThatThrownBy(() -> consumer.consume("{\"challengeId\":5}"))
+        assertThatThrownBy(() -> consumer.consume(record("{\"challengeId\":5}")))
                 .isInstanceOf(BusinessException.class)
-                .hasMessageContaining("eventId");
+                .hasMessageContaining("eventId")
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
 
         verify(inboxRepository, never()).save(any(RoutineInbox.class));
     }
 
     @Test
-    @DisplayName("역직렬화_실패시_받은_문자열_전문을_ERROR_로그에_남긴다")
-    void consume_unparsable_logsRawMessage(CapturedOutput output) {
-        String broken = "{\"eventId\":\"evt-9\",\"challengeId\":5,\"members\":[{\"userId\":";
+    @DisplayName("eventId가_공백인_메시지도_형식_오류로_던진다")
+    void consume_blankEventId_throwsException() {
+        assertThatThrownBy(() -> consumer.consume(record("{\"eventId\":\"  \",\"challengeId\":5}")))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
 
-        assertThatThrownBy(() -> consumer.consume(broken)).isInstanceOf(BusinessException.class);
+        verify(inboxRepository, never()).save(any(RoutineInbox.class));
+    }
+
+    @Test
+    @DisplayName("Inbox_저장이_DB_오류로_실패하면_형식_오류가_아닌_원래_예외를_그대로_던진다")
+    void consume_saveFails_propagatesOriginalException() {
+        when(inboxRepository.existsByMessageId("evt-db")).thenReturn(false);
+        when(inboxRepository.save(any(RoutineInbox.class))).thenThrow(new QueryTimeoutException("db down"));
+
+        assertThatThrownBy(() -> consumer.consume(record("{\"eventId\":\"evt-db\",\"challengeId\":5}")))
+                .isInstanceOf(QueryTimeoutException.class);
+    }
+
+    @Test
+    @DisplayName("값이_없는_레코드는_형식_오류로_던진다")
+    void consume_nullValue_throwsException() {
+        assertThatThrownBy(() -> consumer.consume(record(null)))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+
+        verify(inboxRepository, never()).save(any(RoutineInbox.class));
+    }
+
+    @Test
+    @DisplayName("역직렬화_실패시_ERROR_로그에_위치와_길이만_남기고_원문은_남기지_않는다")
+    void consume_unparsable_logsLocationWithoutRawMessage(CapturedOutput output) {
+        // 원문에만 있는 표식으로 본문 일부라도 로그에 새는지 본다 — Jackson 예외 메시지 조각 포함
+        String broken = "{\"eventId\":\"evt-9\",\"challengeId\":5,\"secretMarker\":\"ABC-SECRET\",\"members\":[{\"userId\":";
+
+        assertThatThrownBy(() -> consumer.consume(record(broken))).isInstanceOf(BusinessException.class);
 
         assertThat(output.getOut() + output.getErr())
                 .contains("ERROR")
                 .contains("[Inbox] 역직렬화 실패")
-                .contains(broken);
+                .contains("topic: challenge.started", "partition: 3", "offset: 42", "length: " + broken.length())
+                .doesNotContain("ABC-SECRET")
+                .doesNotContain("evt-9");
+    }
+
+    private static ConsumerRecord<String, String> record(String value) {
+        return new ConsumerRecord<>("challenge.started", 3, 42L, "5", value);
     }
 }

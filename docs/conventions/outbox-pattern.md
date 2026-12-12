@@ -1,6 +1,10 @@
 # Outbox 패턴 구현
 
 > Kafka publish는 반드시 Outbox 테이블을 경유한다. `kafkaTemplate.send()` 직접 호출 금지.
+>
+> **예외 하나 — 수신 실패 격리(DLT).** 컨슈머 에러 핸들러(`KafkaConsumerErrorConfig`)의 `DeadLetterPublishingRecoverer`만
+> `KafkaTemplate`으로 `{원래 토픽}-dlt`에 직접 발행한다. 발행과 원자적으로 묶을 도메인 변경이 없고, 실패 원인이 DB 장애면
+> DB를 경유하는 격리도 함께 막히기 때문이다. 그 밖의 도메인 이벤트는 예외 없이 Outbox를 거친다(#235 · ADR-0012 · ADR-0014 개정).
 
 ---
 
