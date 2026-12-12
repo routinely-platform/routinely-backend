@@ -7,8 +7,18 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.dao.QueryTimeoutException;
+import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.kafka.listener.ConsumerRecordRecoverer;
+import org.springframework.kafka.listener.DefaultErrorHandler;
+import org.springframework.kafka.listener.MessageListenerContainer;
+import org.springframework.kafka.support.LoggingProducerListener;
+import org.springframework.util.backoff.FixedBackOff;
 import org.springframework.kafka.listener.ListenerExecutionFailedException;
 import org.springframework.kafka.support.ExponentialBackOffWithMaxRetries;
 import org.springframework.util.backoff.BackOff;
@@ -19,7 +29,9 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
+@ExtendWith(OutputCaptureExtension.class)
 @DisplayName("KafkaConsumerErrorConfig")
 class KafkaConsumerErrorConfigTest {
 
@@ -108,5 +120,75 @@ class KafkaConsumerErrorConfigTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("dlt send failed");
         assertThat(registry.find("routinely.kafka.dlt").counter()).isNull();
+    }
+
+    @Test
+    @DisplayName("형식_오류_격리_로그는_원인_예외_메시지를_남기지_않고_클래스명과_사유만_남긴다")
+    void countingRecoverer_invalid_logsWithoutCauseMessages(CapturedOutput output) {
+        // Jackson 예외 메시지처럼 원인 예외의 메시지에 본문 조각이 든 경우
+        BusinessException invalid = new BusinessException(ErrorCode.INVALID_EVENT_MESSAGE,
+                "challenge.started 이벤트 역직렬화에 실패했습니다.",
+                new IllegalArgumentException("Cannot deserialize value from String \"DLT-LOG-MARKER\""));
+        ConsumerRecordRecoverer recoverer =
+                KafkaConsumerErrorConfig.countingRecoverer((record, ex) -> { }, new SimpleMeterRegistry());
+
+        recoverer.accept(RECORD, new ListenerExecutionFailedException("listener failed", invalid));
+
+        assertThat(output.getOut() + output.getErr())
+                .contains("[DLT] 형식 오류 메시지 격리", "topic: " + RECORD.topic(), "partition: 2", "offset: 41",
+                        "역직렬화에 실패했습니다",
+                        "ListenerExecutionFailedException > BusinessException > IllegalArgumentException")
+                .doesNotContain("DLT-LOG-MARKER")
+                .doesNotContain("evt-1");
+    }
+
+    @Test
+    @DisplayName("일시_장애_격리_로그는_스택까지_남긴다")
+    void countingRecoverer_transient_logsStackTrace(CapturedOutput output) {
+        ConsumerRecordRecoverer recoverer =
+                KafkaConsumerErrorConfig.countingRecoverer((record, ex) -> { }, new SimpleMeterRegistry());
+
+        recoverer.accept(RECORD, new ListenerExecutionFailedException("listener failed",
+                new QueryTimeoutException("db down")));
+
+        assertThat(output.getOut() + output.getErr())
+                .contains("[DLT] 수신 메시지 격리", "QueryTimeoutException", "db down", "at ");
+    }
+
+    @Test
+    @DisplayName("에러_핸들러는_예외_타입이_바뀌어도_재시도_횟수를_이어서_센다")
+    void errorHandler_keepsCountingOnExceptionChange() {
+        List<Exception> recovered = new ArrayList<>();
+        DefaultErrorHandler handler =
+                KafkaConsumerErrorConfig.errorHandler((record, ex) -> recovered.add(ex), new FixedBackOff(0L, 6L));
+        Consumer<?, ?> consumer = mock(Consumer.class);
+        MessageListenerContainer container = mock(MessageListenerContainer.class);
+
+        // 두 종류의 DB 예외가 번갈아 난다 — 첫 시도 + 재시도 6회 = 7번째 실패에서 격리해야 한다
+        for (int attempt = 1; attempt <= 7; attempt++) {
+            Exception failure = new ListenerExecutionFailedException("listener failed", attempt % 2 == 0
+                    ? new QueryTimeoutException("timeout")
+                    : new DataAccessResourceFailureException("connection lost"));
+            try {
+                handler.handleRemaining(failure, List.of(RECORD), consumer, container);
+            } catch (RuntimeException retry) {
+                // 아직 재시도 중이면 컨테이너에 되감기를 알리려고 던진다
+            }
+            assertThat(recovered).as("attempt %d", attempt).hasSize(attempt < 7 ? 0 : 1);
+        }
+    }
+
+    @Test
+    @DisplayName("발행_실패_로그에는_키와_본문을_남기지_않는다")
+    void producerListener_excludesContents(CapturedOutput output) {
+        LoggingProducerListener<Object, Object> listener = new KafkaProducerLogConfig().kafkaProducerListener();
+
+        listener.onError(new ProducerRecord<>("challenge.started-dlt", "KEY-MARKER", "BODY-MARKER"), null,
+                new IllegalStateException("send failed"));
+
+        assertThat(output.getOut() + output.getErr())
+                .contains("challenge.started-dlt")
+                .doesNotContain("KEY-MARKER")
+                .doesNotContain("BODY-MARKER");
     }
 }
