@@ -81,9 +81,11 @@ class ChallengeRankingInboxConsumerTest {
     @ValueSource(strings = {
             "{\"eventId\":\"e\",\"challengeId\":null,\"userId\":7,\"acceptedCount\":3}",
             "{\"eventId\":\"e\",\"userId\":7,\"reachedAt\":\"2026-09-20T00:00:00Z\"}",
-            "{\"eventId\":\"e\",\"userId\":7,\"revision\":42}"
+            "{\"eventId\":\"e\",\"userId\":7,\"revision\":42}",
+            "{\"eventId\":\"e\",\"userId\":7,\"reachedAt\":null}",
+            "{\"eventId\":\"e\",\"challengeId\":null,\"acceptedCount\":null,\"reachedAt\":null,\"revision\":null}"
     })
-    @DisplayName("challengeId 없이 랭킹 필드가 있으면 개인 이벤트로 건너뛰지 않고 형식 오류로 던진다")
+    @DisplayName("challengeId 없이 랭킹 필드 키가 있으면 값이 null이어도 개인 이벤트로 건너뛰지 않고 형식 오류로 던진다")
     void consume_rankingFieldsWithoutChallengeId_throwsInvalidMessage(String message) {
         assertThatThrownBy(() -> consumer.consumeRoutineExecutionCompleted(completed(message)))
                 .isInstanceOf(BusinessException.class)
@@ -114,6 +116,46 @@ class ChallengeRankingInboxConsumerTest {
                 .isInstanceOf(BusinessException.class)
                 .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
         assertThatThrownBy(() -> consumer.consumeRoutineExecutionCompleted(completed(message)))
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        verifyNoInteractions(repository);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "{}",
+            "{\"challengeId\":null,\"userId\":7}",
+            "{\"eventId\":\" \",\"userId\":7}"
+    })
+    @DisplayName("eventId가 없으면 개인 이벤트로 건너뛰지 않고 형식 오류로 던진다")
+    void consume_personalWithoutEventId_throwsInvalidMessage(String message) {
+        assertThatThrownBy(() -> consumer.consumeRoutineExecutionCompleted(completed(message)))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("eventId")
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        assertThatThrownBy(() -> consumer.consumeRoutineExecutionCancelled(cancelled(message)))
+                .hasMessageContaining("eventId")
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        verifyNoInteractions(repository);
+    }
+
+    @Test @DisplayName("챌린지 이벤트의 reachedAt이 null(0회)이어도 정상 저장한다")
+    void consume_challengeZeroCount_stores() {
+        String zero = "{\"eventId\":\"event-0\",\"challengeId\":5,\"userId\":7,"
+                + "\"acceptedCount\":0,\"reachedAt\":null,\"revision\":43}";
+        when(repository.existsByMessageId("event-0")).thenReturn(false);
+
+        consumer.consumeRoutineExecutionCancelled(cancelled(zero));
+
+        verify(repository).save(any(ChallengeInbox.class));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"[1]", "\"text\"", "{\"eventId\":\"e\",\"challengeId\":\"not-a-number\"}"})
+    @DisplayName("객체가 아니거나 필드 타입이 맞지 않으면 형식 오류로 던진다")
+    void consume_wrongShape_throwsInvalidMessage(String message) {
+        assertThatThrownBy(() -> consumer.consumeRoutineExecutionCompleted(completed(message)))
+                .isInstanceOf(BusinessException.class)
+                .hasCauseInstanceOf(JsonProcessingException.class)
                 .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
         verifyNoInteractions(repository);
     }

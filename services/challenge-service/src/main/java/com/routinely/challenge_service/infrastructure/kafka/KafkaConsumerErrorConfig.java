@@ -17,6 +17,11 @@ import org.springframework.kafka.support.ExponentialBackOffWithMaxRetries;
 import org.springframework.util.backoff.BackOff;
 import org.springframework.util.backoff.FixedBackOff;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
+import java.util.StringJoiner;
+
 /**
  * {@code @KafkaListener} 공통 에러 핸들러 — 백오프 재시도 후 DLT 격리. (#235, ADR-0014 개정)
  *
@@ -30,7 +35,12 @@ import org.springframework.util.backoff.FixedBackOff;
  * 짧은 DB 장애에도 메시지를 잃었다.
  *
  * <p>DLT 레코드에는 원래 토픽 · 파티션 · 오프셋 · 예외 클래스 · 메시지 헤더가 붙는다. <b>스택 트레이스 헤더는 뺀다</b> —
- * 스택은 격리 시 ERROR 로그에 남는다.
+ * 스택은 격리 시 ERROR 로그에 남는다. 단 <b>형식 오류는 원인 사슬을 로그에 찍지 않는다</b> — Jackson 예외 메시지에
+ * 본문 조각이 들어가기 때문이다. 클래스명과 우리가 쓴 {@link BusinessException} 메시지만 남긴다(#235 ⑪).
+ *
+ * <p><b>예외 타입이 바뀌어도 재시도 횟수를 이어서 센다</b>({@code resetStateOnExceptionChange=false}). Spring Kafka 기본값은
+ * 같은 레코드에서 예외 클래스가 바뀔 때마다 백오프를 처음부터 다시 시작해, DB 예외 두 종류가 번갈아 나면 DLT로 가지 않고
+ * 파티션이 계속 멈춘다.
  *
  * <p><b>DLT 토픽은 배포 전제</b>다. 브로커 자동 생성을 켜거나, 미리 만들고 서비스 계정에 쓰기 권한을 준다.
  * 토픽이 없거나 권한이 없으면 발행이 실패해 오프셋이 넘어가지 않고 같은 레코드를 계속 다시 읽는다.
@@ -64,8 +74,14 @@ public class KafkaConsumerErrorConfig {
                 new DeadLetterPublishingRecoverer(kafkaTemplate, KafkaConsumerErrorConfig::dltDestination);
         // 스택 트레이스 헤더는 레코드를 수 KB 키운다. 스택은 countingRecoverer의 ERROR 로그에 남긴다(#235 리뷰 ⑧)
         deadLetter.excludeHeader(DeadLetterPublishingRecoverer.HeaderNames.HeadersToAdd.EX_STACKTRACE);
-        DefaultErrorHandler handler = new DefaultErrorHandler(countingRecoverer(deadLetter, meterRegistry), backOff());
+        return errorHandler(countingRecoverer(deadLetter, meterRegistry), backOff());
+    }
+
+    /** 빈과 테스트가 같은 조립을 쓴다 — 테스트는 대기 없는 백오프를 넣어 재시도 횟수만 본다. */
+    static DefaultErrorHandler errorHandler(ConsumerRecordRecoverer recoverer, BackOff defaultBackOff) {
+        DefaultErrorHandler handler = new DefaultErrorHandler(recoverer, defaultBackOff);
         handler.setBackOffFunction(KafkaConsumerErrorConfig::backOffFor);
+        handler.setResetStateOnExceptionChange(false);
         return handler;
     }
 
@@ -99,8 +115,32 @@ public class KafkaConsumerErrorConfig {
                     .tag("topic", record.topic())
                     .register(meterRegistry)
                     .increment();
-            log.error("[DLT] 수신 메시지 격리 - topic: {}, partition: {}, offset: {}, key: {}",
-                    record.topic(), record.partition(), record.offset(), record.key(), exception);
+            if (BusinessException.isCausedBy(exception, ErrorCode.INVALID_EVENT_MESSAGE)) {
+                // 원인 예외(Jackson)의 메시지에 본문 조각이 들어간다 — 예외 객체를 넘기지 않는다(#235 ⑪)
+                log.error("[DLT] 형식 오류 메시지 격리 - topic: {}, partition: {}, offset: {}, key: {}, cause: {}",
+                        record.topic(), record.partition(), record.offset(), record.key(), describeInvalid(exception));
+            } else {
+                log.error("[DLT] 수신 메시지 격리 - topic: {}, partition: {}, offset: {}, key: {}",
+                        record.topic(), record.partition(), record.offset(), record.key(), exception);
+            }
         };
+    }
+
+    /**
+     * 형식 오류 격리 로그용 요약 — 원인 사슬의 클래스명과, 형식 오류 {@link BusinessException}의 메시지만 남긴다.
+     * 그 메시지는 리스너가 고정 문구로 쓴 것이라 본문이 들어가지 않는다. 다른 예외의 메시지는 남기지 않는다.
+     */
+    static String describeInvalid(Throwable exception) {
+        StringJoiner chain = new StringJoiner(" > ");
+        String reason = null;
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable current = exception; current != null && visited.add(current); current = current.getCause()) {
+            chain.add(current.getClass().getSimpleName());
+            if (reason == null && current instanceof BusinessException business
+                    && business.getErrorCode() == ErrorCode.INVALID_EVENT_MESSAGE) {
+                reason = business.getMessage();
+            }
+        }
+        return reason + " [" + chain + "]";
     }
 }

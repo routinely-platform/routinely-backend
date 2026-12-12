@@ -1,6 +1,7 @@
 package com.routinely.challenge_service.infrastructure.kafka;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.routinely.challenge_service.application.event.ChallengeMemberJoinedEvent;
 import com.routinely.challenge_service.application.routine.RoutineExecutionCompletedPayload;
@@ -16,6 +17,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.List;
 
 import static com.routinely.core.exception.ErrorCode.INVALID_EVENT_MESSAGE;
 
@@ -38,9 +40,14 @@ import static com.routinely.core.exception.ErrorCode.INVALID_EVENT_MESSAGE;
  * {@link KafkaConsumerErrorConfig}). {@code ERROR} 로그에는 토픽 · 파티션 · 오프셋 · 길이만 남기고
  * <b>원문은 DLT에만 둔다.</b> Jackson 예외 메시지에도 본문 일부가 들어가므로 원인 예외는 여기서 찍지 않는다.
  *
+ * <p>{@code eventId}는 모든 토픽의 공통 필수값이라 <b>개인 이벤트 판정보다 먼저</b> 본다 — 개인 이벤트로 건너뛰는 경로로
+ * {@code eventId} 없는 원문이 Inbox · DLT 어디에도 남지 않고 사라지지 않게 한다.
+ *
  * <p>완료 · 취소 이벤트의 {@code challengeId}가 null이면 개인 루틴이라 건너뛴다. 계약상 개인 이벤트는 랭킹 필드
- * ({@code acceptedCount} · {@code reachedAt} · {@code revision})를 모두 생략한다. <b>{@code challengeId}만 빠지고
- * 랭킹 필드가 있으면</b> 발행 측 오류이므로 건너뛰지 않고 형식 오류로 격리한다 — 조용히 버리면 랭킹이 틀어진 채 남는다.
+ * ({@code acceptedCount} · {@code reachedAt} · {@code revision})를 <b>키째</b> 생략한다. <b>{@code challengeId}만 빠지고
+ * 랭킹 필드 키가 있으면</b>(값이 {@code null}이어도) 발행 측 오류이므로 건너뛰지 않고 형식 오류로 격리한다 —
+ * 조용히 버리면 랭킹이 틀어진 채 남는다. 챌린지 이벤트의 {@code reachedAt}은 0회일 때 키는 있고 값이 {@code null}이라,
+ * 값이 아니라 키의 존재로 판정한다.
  *
  * <p>멱등성은 두 단계로 보장한다.
  * <ol>
@@ -55,6 +62,8 @@ import static com.routinely.core.exception.ErrorCode.INVALID_EVENT_MESSAGE;
 public class ChallengeRankingInboxConsumer {
 
     private static final String AGGREGATE_TYPE_CHALLENGE = "CHALLENGE";
+    /** 챌린지 루틴 이벤트에만 실리는 랭킹 스냅샷 필드. 개인 이벤트는 키째 생략한다(event-spec). */
+    private static final List<String> RANKING_FIELDS = List.of("acceptedCount", "reachedAt", "revision");
 
     private final ChallengeInboxRepository inboxRepository;
     private final ObjectMapper objectMapper;
@@ -65,7 +74,8 @@ public class ChallengeRankingInboxConsumer {
             groupId = "challenge-service.ranking.member.joined"
     )
     public void consumeMemberJoined(ConsumerRecord<String, String> record) {
-        ChallengeMemberJoinedEvent payload = deserialize(record, ChallengeMemberJoinedEvent.class);
+        ChallengeMemberJoinedEvent payload = convert(readTree(record), ChallengeMemberJoinedEvent.class, record);
+        requireEventId(payload.eventId(), KafkaTopic.CHALLENGE_MEMBER_JOINED, record);
         store(payload.eventId(), KafkaTopic.CHALLENGE_MEMBER_JOINED, record, payload.challengeId());
     }
 
@@ -74,29 +84,35 @@ public class ChallengeRankingInboxConsumer {
             groupId = "challenge-service.ranking.routine.execution.completed"
     )
     public void consumeRoutineExecutionCompleted(ConsumerRecord<String, String> record) {
-        RoutineExecutionCompletedPayload payload = deserialize(record, RoutineExecutionCompletedPayload.class);
-        if (isPersonal(payload, KafkaTopic.ROUTINE_EXECUTION_COMPLETED, record)) return;
-        store(payload.eventId(), KafkaTopic.ROUTINE_EXECUTION_COMPLETED, record, payload.challengeId());
+        consumeExecution(record, KafkaTopic.ROUTINE_EXECUTION_COMPLETED);
     }
 
     @KafkaListener(topics = KafkaTopic.ROUTINE_EXECUTION_CANCELLED,
             groupId = "challenge-service.ranking.routine.execution.cancelled")
     public void consumeRoutineExecutionCancelled(ConsumerRecord<String, String> record) {
-        RoutineExecutionCompletedPayload payload = deserialize(record, RoutineExecutionCompletedPayload.class);
-        if (isPersonal(payload, KafkaTopic.ROUTINE_EXECUTION_CANCELLED, record)) return;
-        store(payload.eventId(), KafkaTopic.ROUTINE_EXECUTION_CANCELLED, record, payload.challengeId());
+        consumeExecution(record, KafkaTopic.ROUTINE_EXECUTION_CANCELLED);
+    }
+
+    /** 완료 · 취소 공통 — eventId 검사 → 개인 이벤트 판정 → 저장 순서다. */
+    private void consumeExecution(ConsumerRecord<String, String> record, String eventType) {
+        JsonNode tree = readTree(record);
+        RoutineExecutionCompletedPayload payload = convert(tree, RoutineExecutionCompletedPayload.class, record);
+        requireEventId(payload.eventId(), eventType, record);
+        if (isPersonal(payload, tree, eventType, record)) return;
+        store(payload.eventId(), eventType, record, payload.challengeId());
     }
 
     /**
      * 개인 루틴 이벤트면 true — 랭킹과 무관하니 건너뛴다.
-     * {@code challengeId}가 없는데 랭킹 필드가 하나라도 있으면 계약 위반이라 형식 오류로 던진다(#235 리뷰 ⑨).
+     * {@code challengeId}가 없는데 랭킹 필드 키가 하나라도 있으면(값이 {@code null}이어도) 계약 위반이라
+     * 형식 오류로 던진다(#235 리뷰 ⑨).
      */
-    private boolean isPersonal(RoutineExecutionCompletedPayload payload, String eventType,
+    private boolean isPersonal(RoutineExecutionCompletedPayload payload, JsonNode tree, String eventType,
                                ConsumerRecord<String, String> record) {
         if (payload.challengeId() != null) {
             return false;
         }
-        if (payload.acceptedCount() != null || payload.reachedAt() != null || payload.revision() != null) {
+        if (RANKING_FIELDS.stream().anyMatch(tree::has)) {
             logInvalid("challengeId 없이 랭킹 필드가 있어", record);
             throw new BusinessException(INVALID_EVENT_MESSAGE,
                     "%s 이벤트에 challengeId 없이 랭킹 필드가 있습니다.".formatted(eventType));
@@ -104,12 +120,18 @@ public class ChallengeRankingInboxConsumer {
         return true;
     }
 
-    private void store(String messageId, String eventType, ConsumerRecord<String, String> record, Long challengeId) {
-        // 멱등성 키가 없으면 Inbox 행을 만들 수 없다 — null은 NOT NULL 위반으로 재시도만 반복하고, 공백은 그대로 저장된다.
-        if (messageId == null || messageId.isBlank()) {
+    /**
+     * 멱등성 키가 없으면 Inbox 행을 만들 수 없다 — null은 NOT NULL 위반으로 재시도만 반복하고, 공백은 그대로 저장된다.
+     * 모든 토픽의 공통 필수값이라 개인 이벤트 판정보다 먼저 본다.
+     */
+    private static void requireEventId(String eventId, String eventType, ConsumerRecord<String, String> record) {
+        if (eventId == null || eventId.isBlank()) {
             logInvalid("eventId가 없어", record);
             throw new BusinessException(INVALID_EVENT_MESSAGE, "%s 이벤트에 eventId가 없습니다.".formatted(eventType));
         }
+    }
+
+    private void store(String messageId, String eventType, ConsumerRecord<String, String> record, Long challengeId) {
         String message = record.value();
 
         // 1차 멱등성: 일반적인 중복 수신은 사전 조회로 거른다.
@@ -134,26 +156,36 @@ public class ChallengeRankingInboxConsumer {
         }
     }
 
-    /** 로그에는 위치와 길이만 남긴다. 원문은 DLT에 남는다. */
-    private <T> T deserialize(ConsumerRecord<String, String> record, Class<T> type) {
-        String eventType = record.topic();
+    /** 본문을 트리로 읽는다. 로그에는 위치와 길이만 남긴다 — 원문은 DLT에 남는다. */
+    private JsonNode readTree(ConsumerRecord<String, String> record) {
         String message = record.value();
-        T payload = null;
+        JsonNode tree = null;
         if (message != null) {
             try {
-                payload = objectMapper.readValue(message, type);
+                tree = objectMapper.readTree(message);
             } catch (JsonProcessingException e) {
                 logInvalid("역직렬화 실패로", record);
                 throw new BusinessException(INVALID_EVENT_MESSAGE,
-                        "%s 이벤트 역직렬화에 실패했습니다.".formatted(eventType), e);
+                        "%s 이벤트 역직렬화에 실패했습니다.".formatted(record.topic()), e);
             }
         }
-        if (payload == null) {
-            // 값이 없는 레코드(tombstone)이거나 본문이 JSON null이면 readValue 없이 / 예외 없이 null이 된다
+        if (tree == null || tree.isNull() || tree.isMissingNode()) {
+            // 값이 없는 레코드(tombstone) · 빈 문자열 · 본문이 JSON null
             logInvalid("본문이 비어", record);
-            throw new BusinessException(INVALID_EVENT_MESSAGE, "%s 이벤트 본문이 비어 있습니다.".formatted(eventType));
+            throw new BusinessException(INVALID_EVENT_MESSAGE, "%s 이벤트 본문이 비어 있습니다.".formatted(record.topic()));
         }
-        return payload;
+        return tree;
+    }
+
+    /** 객체가 아니거나 필드 타입이 맞지 않으면 형식 오류다. */
+    private <T> T convert(JsonNode tree, Class<T> type, ConsumerRecord<String, String> record) {
+        try {
+            return objectMapper.treeToValue(tree, type);
+        } catch (JsonProcessingException e) {
+            logInvalid("역직렬화 실패로", record);
+            throw new BusinessException(INVALID_EVENT_MESSAGE,
+                    "%s 이벤트 역직렬화에 실패했습니다.".formatted(record.topic()), e);
+        }
     }
 
     private static void logInvalid(String reason, ConsumerRecord<String, String> record) {
