@@ -320,22 +320,31 @@ Inbox B 방식은 **Inbox에 저장된 뒤**의 실패만 다룬다. 저장 자�
 
 | 실패 | 처리 |
 |---|---|
-| 일시 장애(DB 연결 · 타임아웃) | 지수 백오프 1s → ×2 → 최대 30s, **6회**(대기 합계 61s). 블로킹 재시도라 순서를 지킨다 |
-| 형식 오류(깨진 JSON · 빈 본문 · `eventId` 누락 · `challengeId` 없이 랭킹 필드가 있는 완료/취소 이벤트) | `ErrorCode.INVALID_EVENT_MESSAGE`로 던지면 **재시도 없이** 격리 |
+| 일시 장애(DB 연결 · 타임아웃) | 지수 백오프 1s → ×2 → 최대 30s, **6회**(대기 합계 61s). 블로킹 재시도라 순서를 지킨다. 예외 타입이 바뀌어도 횟수를 이어서 센다 |
+| 형식 오류(깨진 JSON · 빈 본문 · `eventId` 누락 · `challengeId` 없이 랭킹 필드 키가 있는 완료/취소 이벤트) | `ErrorCode.INVALID_EVENT_MESSAGE`로 던지면 **재시도 없이** 격리 |
 | 재시도 소진 · 형식 오류 | `DeadLetterPublishingRecoverer` → **`{원래 토픽}-dlt`**, 파티션 미지정(원래 키로 프로듀서가 선택). **DLT 발행이 성공해야만 원래 오프셋 커밋** |
 
 - 구현: 서비스마다 `infrastructure/kafka/KafkaConsumerErrorConfig`(`DefaultErrorHandler` 빈 하나 — Boot가 기본 컨테이너 팩토리에 붙인다)
 - 지표: `routinely.kafka.dlt`(`service` · `topic`) — DLT 발행이 성공한 뒤에만 센다
 - 판정: `BusinessException.isCausedBy(예외, INVALID_EVENT_MESSAGE)` — 컨테이너가 감싼 원인 사슬을 따라간다
+- **재시도 횟수는 예외 타입이 바뀌어도 이어서 센다**(`resetStateOnExceptionChange=false`). Spring Kafka 기본값은 같은 레코드에서
+  예외 클래스가 바뀔 때마다 처음부터 다시 세서, DB 예외 두 종류가 번갈아 나면 DLT로 가지 않고 파티션이 계속 멈춘다
 - `@RetryableTopic`(논블로킹)을 고르지 않은 이유: 첫 실패부터 같은 키의 순서가 깨지고 재시도 토픽 · 리스너가 늘어난다.
   저장만 하는 리스너의 실패는 대부분 DB 장애라 뒤 메시지도 어차피 저장할 수 없다
 - 브로드캐스트 리스너(`chat.message.created`)는 여전히 DLT를 붙이지 않는다(ADR-0016)
 - **DLT 헤더** — 원래 토픽 · 파티션 · 오프셋 · 예외 클래스 · 메시지는 붙이고 **스택 트레이스 헤더는 뺀다.** 레코드를 수 KB씩
-  키우기 때문이다. 스택은 격리 시점의 `ERROR` 로그(`[DLT] 수신 메시지 격리`)에 남는다
+  키우기 때문이다. 스택은 격리 시점의 `ERROR` 로그(`[DLT] 수신 메시지 격리`)에 남는다. **형식 오류는 예외** — 원인 사슬의
+  Jackson 예외 메시지에 본문 조각이 들어가므로 격리 로그(`[DLT] 형식 오류 메시지 격리`)에 원인 사슬의 클래스명과 리스너가 쓴
+  고정 사유만 남기고 예외 객체는 넘기지 않는다
 - **형식 오류 로그** — 리스너는 토픽 · 파티션 · 오프셋 · 길이만 남긴다. **원문은 DLT에만 둔다** — 로그 보관 범위에 본문을
   퍼뜨리지 않기 위해서다. Jackson 예외 메시지에도 본문 조각이 들어가므로 리스너는 원인 예외를 찍지 않는다
-- **`challengeId` 없는 랭킹 이벤트** — 계약상 개인 이벤트는 랭킹 필드(`acceptedCount` · `reachedAt` · `revision`)를 모두
-  생략한다. `challengeId`만 빠지고 랭킹 필드가 있으면 개인 이벤트로 건너뛰지 않고 형식 오류로 격리한다
+- **발행 실패 로그** — Boot 기본 `LoggingProducerListener`는 전송 실패 시 키와 본문을 100자까지 남긴다. 서비스마다
+  `KafkaProducerLogConfig`가 `includeContents=false` 리스너 빈을 두어 DLT · Outbox 발행 실패 로그 모두 토픽 · 예외만 남긴다
+- **`challengeId` 없는 랭킹 이벤트** — 계약상 개인 이벤트는 랭킹 필드(`acceptedCount` · `reachedAt` · `revision`)를 **키째**
+  생략한다. `challengeId`만 빠지고 랭킹 필드 **키**가 있으면(값이 `null`이어도) 개인 이벤트로 건너뛰지 않고 형식 오류로 격리한다.
+  챌린지 이벤트의 `reachedAt`은 0회일 때 키는 있고 값이 `null`이라 값이 아니라 키의 존재로 본다
+- **`eventId` 검사가 먼저** — 모든 토픽의 공통 필수값이라 개인 이벤트 판정보다 먼저 본다. 순서가 반대면 `eventId` 없는
+  개인 이벤트 모양(`{}` 등)이 건너뛰어져 Inbox · DLT 어디에도 남지 않는다
 
 **배포 전제 — DLT 토픽 생성 · 쓰기 권한 · 보존 기간**
 - 브로커 자동 생성(`auto.create.topics.enable`)을 켜거나, `{토픽}-dlt`를 미리 만들고 서비스 계정에 쓰기 권한을 준다.

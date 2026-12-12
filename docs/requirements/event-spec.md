@@ -467,11 +467,11 @@ Inbox에 **저장하지 못한** 메시지는 `{원래 토픽}-dlt`로 옮긴다
 |---|---|
 | 토픽 | `{원래 토픽}-dlt` — 예: `challenge.started-dlt`, `routine.execution.completed-dlt`. **배포 전제**: 브로커 자동 생성, 또는 미리 생성 + 서비스 계정 쓰기 권한. 없으면 발행이 실패해 원래 오프셋이 넘어가지 않는다. **보존 기간은 원래 토픽 이상** — 원문이 DLT에만 있다 |
 | 키 · 값 | 원래 메시지 그대로. 파티션은 지정하지 않고 원래 키로 프로듀서가 고른다 |
-| 헤더 | Spring Kafka `kafka_dlt-*` — 원래 토픽 · 파티션 · 오프셋 · 컨슈머 그룹 · 예외 클래스 · 메시지. **스택 트레이스 헤더는 뺀다** — 스택은 격리 시점 `ERROR` 로그에 남는다 |
-| 들어가는 경우 | 일시 장애 재시도 6회 소진, 또는 형식 오류(`INVALID_EVENT_MESSAGE` — 깨진 JSON · 빈 본문 · `eventId` 누락 · completed/cancelled에서 `challengeId` 없이 랭킹 필드가 있음)는 즉시 |
+| 헤더 | Spring Kafka `kafka_dlt-*` — 원래 토픽 · 파티션 · 오프셋 · 컨슈머 그룹 · 예외 클래스 · 메시지. **스택 트레이스 헤더는 뺀다** — 스택은 격리 시점 `ERROR` 로그에 남는다(형식 오류는 원인 사슬 클래스명 · 사유만) |
+| 들어가는 경우 | 일시 장애 재시도 6회 소진, 또는 형식 오류(`INVALID_EVENT_MESSAGE` — 깨진 JSON · 빈 본문 · `eventId` 누락 · completed/cancelled에서 `challengeId` 없이 랭킹 필드 **키**가 있음 — 값이 `null`이어도)는 즉시. 일시 장애 횟수는 예외 타입이 바뀌어도 이어서 센다 |
 | 발행 주체 | 해당 리스너를 가진 서비스의 컨슈머 에러 핸들러(`KafkaConsumerErrorConfig`) — Outbox를 거치지 않는다 |
 | 지표 | `routinely.kafka.dlt{service, topic}` |
 | 구독자 | 없음. 원인을 고친 뒤 원래 토픽에 다시 넣는다 — 같은 `eventId`면 Inbox가 중복을 거른다 |
 | 붙이지 않는 리스너 | `chat.message.created`(브로드캐스트, 위 §7) |
-| 원문 위치 | **DLT에만 둔다.** 리스너의 형식 오류 로그는 토픽 · 파티션 · 오프셋 · 길이만 남긴다 |
+| 원문 위치 | **DLT에만 둔다.** 리스너의 형식 오류 로그는 토픽 · 파티션 · 오프셋 · 길이만, 발행 실패 로그는 토픽 · 예외만 남긴다 |
 

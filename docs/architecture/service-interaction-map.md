@@ -204,22 +204,19 @@ sequenceDiagram
   participant D as 토픽-dlt
 
   K->>L: 레코드 (offset n)
-  alt 형식 오류 — 깨진 JSON · 빈 본문 · eventId 없음 · challengeId 없이 랭킹 필드
-    L--xE: INVALID_EVENT_MESSAGE
-    Note over E: 재시도 0회
-  else 일시 장애 — DB 연결 · 타임아웃
-    L--xE: 원래 예외
-    Note over E,L: 1s → 2s → … → 최대 30s, 6회 다시 시도<br/>(컨슈머 스레드가 잠든다)
-    opt 도중에 성공
-      E->>K: offset n+1 커밋 — DLT 없음
+  alt 일시 장애가 재시도 중에 풀림
+    L--xE: 원래 예외 — DB 연결 · 타임아웃
+    Note over E,L: 1s → 2s → … 다시 시도 (컨슈머 스레드가 잠든다)
+    L->>K: 저장 성공 → offset n+1 커밋 — DLT 없음
+  else 격리 — 형식 오류(재시도 0회) 또는 일시 장애가 6회 재시도 뒤에도 실패
+    L--xE: INVALID_EVENT_MESSAGE — 깨진 JSON · 빈 본문 · eventId 없음 · challengeId 없이 랭킹 필드 키<br/>또는 원래 예외 (예외 타입이 바뀌어도 횟수는 이어서 센다)
+    E->>D: 원문 + 원래 키 + 원래 위치 · 예외 헤더 (스택 트레이스 헤더 제외)
+    alt 발행 성공
+      Note over E: routinely.kafka.dlt +1 · ERROR 로그<br/>(형식 오류는 클래스명 · 사유만, 일시 장애는 스택 포함)
+      E->>K: offset n+1 커밋
+    else 발행 실패 (토픽 · 권한 없음)
+      Note over E,K: 커밋하지 않는다 → offset n을 다시 읽는다<br/>메시지는 잃지 않지만 파티션이 멈춘다
     end
-  end
-  E->>D: 원문 + 원래 키 + 원래 위치 · 예외 헤더 (스택 트레이스 헤더 제외)
-  alt 발행 성공
-    Note over E: routinely.kafka.dlt +1 · ERROR 로그(스택 포함)
-    E->>K: offset n+1 커밋
-  else 발행 실패 (토픽 · 권한 없음)
-    Note over E,K: 커밋하지 않는다 → offset n을 다시 읽는다<br/>메시지는 잃지 않지만 파티션이 멈춘다
   end
 ```
 
