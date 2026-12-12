@@ -34,6 +34,7 @@ import org.springframework.util.backoff.FixedBackOff;
  *
  * <p><b>DLT 토픽은 배포 전제</b>다. 브로커 자동 생성을 켜거나, 미리 만들고 서비스 계정에 쓰기 권한을 준다.
  * 토픽이 없거나 권한이 없으면 발행이 실패해 오프셋이 넘어가지 않고 같은 레코드를 계속 다시 읽는다.
+ * 보존 기간은 원래 토픽 이상으로 둔다 — 원문은 DLT에만 남는다.
  *
  * <p><b>Outbox 규칙의 예외</b>: {@link DeadLetterPublishingRecoverer}는 {@code KafkaTemplate}으로 바로 발행한다.
  * 이 경로에는 발행과 원자적으로 묶을 도메인 변경이 없고, 실패 원인이 DB 장애일 때 DB 경유 격리는 함께 막힌다.

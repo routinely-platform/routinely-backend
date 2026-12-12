@@ -465,7 +465,7 @@ Inbox에 **저장하지 못한** 메시지는 `{원래 토픽}-dlt`로 옮긴다
 
 | 항목 | 값 |
 |---|---|
-| 토픽 | `{원래 토픽}-dlt` — 예: `challenge.started-dlt`, `routine.execution.completed-dlt`. **배포 전제**: 브로커 자동 생성, 또는 미리 생성 + 서비스 계정 쓰기 권한. 없으면 발행이 실패해 원래 오프셋이 넘어가지 않는다 |
+| 토픽 | `{원래 토픽}-dlt` — 예: `challenge.started-dlt`, `routine.execution.completed-dlt`. **배포 전제**: 브로커 자동 생성, 또는 미리 생성 + 서비스 계정 쓰기 권한. 없으면 발행이 실패해 원래 오프셋이 넘어가지 않는다. **보존 기간은 원래 토픽 이상** — 원문이 DLT에만 있다 |
 | 키 · 값 | 원래 메시지 그대로. 파티션은 지정하지 않고 원래 키로 프로듀서가 고른다 |
 | 헤더 | Spring Kafka `kafka_dlt-*` — 원래 토픽 · 파티션 · 오프셋 · 컨슈머 그룹 · 예외 클래스 · 메시지. **스택 트레이스 헤더는 뺀다** — 스택은 격리 시점 `ERROR` 로그에 남는다 |
 | 들어가는 경우 | 일시 장애 재시도 6회 소진, 또는 형식 오류(`INVALID_EVENT_MESSAGE` — 깨진 JSON · 빈 본문 · `eventId` 누락 · completed/cancelled에서 `challengeId` 없이 랭킹 필드가 있음)는 즉시 |

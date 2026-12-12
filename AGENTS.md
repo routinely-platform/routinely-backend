@@ -260,7 +260,7 @@ Controller·Config `@RequiredArgsConstructor`
   - 이 핸들러 빈은 Boot **기본 컨테이너 팩토리**에 붙어 그 서비스의 리스너 전부가 공유한다. 새 리스너는 따로 설정할 것이 없다.
     **DLT를 붙이면 안 되는 리스너가 같은 서비스에 생기면** 그 리스너만 별도 컨테이너 팩토리(`containerFactory` 지정)로 분리한다
   - 형식 오류 로그에는 토픽 · 파티션 · 오프셋 · 길이만 남긴다. **원문(과 본문 조각이 든 Jackson 예외)은 로그에 찍지 않는다** — 원문은 DLT에 남는다
-  - DLT 토픽 생성 · 쓰기 권한은 배포 전제다(ADR-0014 개정)
+  - DLT 토픽 생성 · 쓰기 권한 · **보존 기간(원래 토픽 이상)** 은 배포 전제다(ADR-0014 개정)
 - 도메인 저장과 Outbox INSERT는 **같은 `@Transactional` 안에서** 수행한다.
 - 토픽명·헤더 키는 `common-core`의 `KafkaTopics`, `HeaderConstants` 인터페이스로 관리한다.
   → `docs/conventions/outbox-pattern.md`
