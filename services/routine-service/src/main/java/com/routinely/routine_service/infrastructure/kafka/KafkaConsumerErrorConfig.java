@@ -36,7 +36,8 @@ import java.util.StringJoiner;
  *
  * <p>DLT 레코드에는 원래 토픽 · 파티션 · 오프셋 · 예외 클래스 · 메시지 헤더가 붙는다. <b>스택 트레이스 헤더는 뺀다</b> —
  * 스택은 격리 시 ERROR 로그에 남는다. 단 <b>형식 오류는 원인 사슬을 로그에 찍지 않는다</b> — Jackson 예외 메시지에
- * 본문 조각이 들어가기 때문이다. 클래스명과 우리가 쓴 {@link BusinessException} 메시지만 남긴다(#235 ⑪).
+ * 본문 조각이 들어가기 때문이다. 위치 · 길이와 함께 클래스명과 우리가 쓴 {@link BusinessException} 메시지만 남기고
+ * 키도 남기지 않는다(#235 ⑩ · ⑪).
  *
  * <p><b>예외 타입이 바뀌어도 재시도 횟수를 이어서 센다</b>({@code resetStateOnExceptionChange=false}). Spring Kafka 기본값은
  * 같은 레코드에서 예외 클래스가 바뀔 때마다 백오프를 처음부터 다시 시작해, DB 예외 두 종류가 번갈아 나면 DLT로 가지 않고
@@ -116,14 +117,19 @@ public class KafkaConsumerErrorConfig {
                     .register(meterRegistry)
                     .increment();
             if (BusinessException.isCausedBy(exception, ErrorCode.INVALID_EVENT_MESSAGE)) {
-                // 원인 예외(Jackson)의 메시지에 본문 조각이 들어간다 — 예외 객체를 넘기지 않는다(#235 ⑪)
-                log.error("[DLT] 형식 오류 메시지 격리 - topic: {}, partition: {}, offset: {}, key: {}, cause: {}",
-                        record.topic(), record.partition(), record.offset(), record.key(), describeInvalid(exception));
+                // 원인 예외(Jackson)의 메시지에 본문 조각이 들어간다 — 예외 객체를 넘기지 않는다(#235 ⑪).
+                // 키도 발행 측이 넣은 값이라 형식 오류면 믿을 수 없다 — 위치와 길이만 남긴다(⑩)
+                log.error("[DLT] 형식 오류 메시지 격리 - topic: {}, partition: {}, offset: {}, length: {}, cause: {}",
+                        record.topic(), record.partition(), record.offset(), valueLength(record), describeInvalid(exception));
             } else {
                 log.error("[DLT] 수신 메시지 격리 - topic: {}, partition: {}, offset: {}, key: {}",
                         record.topic(), record.partition(), record.offset(), record.key(), exception);
             }
         };
+    }
+
+    private static int valueLength(ConsumerRecord<?, ?> record) {
+        return record.value() == null ? 0 : record.value().toString().length();
     }
 
     /**
