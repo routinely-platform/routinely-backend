@@ -17,6 +17,7 @@ import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.kafka.listener.ConsumerRecordRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.listener.MessageListenerContainer;
+import org.springframework.kafka.support.KafkaUtils;
 import org.springframework.kafka.support.LoggingProducerListener;
 import org.springframework.util.backoff.FixedBackOff;
 import org.springframework.kafka.listener.ListenerExecutionFailedException;
@@ -123,7 +124,7 @@ class KafkaConsumerErrorConfigTest {
     }
 
     @Test
-    @DisplayName("형식_오류_격리_로그는_원인_예외_메시지를_남기지_않고_클래스명과_사유만_남긴다")
+    @DisplayName("형식_오류_격리_로그는_키와_원인_예외_메시지를_남기지_않고_위치와_클래스명과_사유만_남긴다")
     void countingRecoverer_invalid_logsWithoutCauseMessages(CapturedOutput output) {
         // Jackson 예외 메시지처럼 원인 예외의 메시지에 본문 조각이 든 경우
         BusinessException invalid = new BusinessException(ErrorCode.INVALID_EVENT_MESSAGE,
@@ -132,13 +133,18 @@ class KafkaConsumerErrorConfigTest {
         ConsumerRecordRecoverer recoverer =
                 KafkaConsumerErrorConfig.countingRecoverer((record, ex) -> { }, new SimpleMeterRegistry());
 
-        recoverer.accept(RECORD, new ListenerExecutionFailedException("listener failed", invalid));
+        ConsumerRecord<String, String> record =
+                new ConsumerRecord<>(RECORD.topic(), 2, 41L, "REVIEW-KEY-MARKER", "{\"eventId\":\"evt-1\"}");
+
+        recoverer.accept(record, new ListenerExecutionFailedException("listener failed", invalid));
 
         assertThat(output.getOut() + output.getErr())
                 .contains("[DLT] 형식 오류 메시지 격리", "topic: " + RECORD.topic(), "partition: 2", "offset: 41",
+                        "length: " + record.value().length(),
                         "역직렬화에 실패했습니다",
                         "ListenerExecutionFailedException > BusinessException > IllegalArgumentException")
                 .doesNotContain("DLT-LOG-MARKER")
+                .doesNotContain("REVIEW-KEY-MARKER")
                 .doesNotContain("evt-1");
     }
 
@@ -176,6 +182,18 @@ class KafkaConsumerErrorConfigTest {
             }
             assertThat(recovered).as("attempt %d", attempt).hasSize(attempt < 7 ? 0 : 1);
         }
+    }
+
+    @Test
+    @DisplayName("ProducerRecord_로그_형식에는_토픽과_파티션만_남긴다")
+    void producerRecordFormatter_excludesKeyAndValue() {
+        new KafkaProducerLogConfig();
+
+        String formatted = KafkaUtils.format(new ProducerRecord<>("challenge.started-dlt", 1, "KEY-MARKER", "BODY-MARKER"));
+
+        assertThat(formatted).contains("challenge.started-dlt", "1")
+                .doesNotContain("KEY-MARKER")
+                .doesNotContain("BODY-MARKER");
     }
 
     @Test

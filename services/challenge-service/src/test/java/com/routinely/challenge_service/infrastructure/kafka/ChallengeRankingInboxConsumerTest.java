@@ -150,12 +150,20 @@ class ChallengeRankingInboxConsumerTest {
     }
 
     @ParameterizedTest(name = "{0}")
-    @ValueSource(strings = {"[1]", "\"text\"", "{\"eventId\":\"e\",\"challengeId\":\"not-a-number\"}"})
-    @DisplayName("객체가 아니거나 필드 타입이 맞지 않으면 형식 오류로 던진다")
+    @ValueSource(strings = {
+            "[1]",
+            "\"text\"",
+            "{\"eventId\":\"e\",\"challengeId\":\"not-a-number\"}",
+            "{\"eventId\":\"e\",\"challengeId\":\"not-a-number\",\"challengeId\":null}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"challengeId\":null}"
+    })
+    @DisplayName("객체가 아니거나 필드 타입이 맞지 않거나 키가 중복되면 형식 오류로 던진다")
     void consume_wrongShape_throwsInvalidMessage(String message) {
         assertThatThrownBy(() -> consumer.consumeRoutineExecutionCompleted(completed(message)))
                 .isInstanceOf(BusinessException.class)
                 .hasCauseInstanceOf(JsonProcessingException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        assertThatThrownBy(() -> consumer.consumeRoutineExecutionCancelled(cancelled(message)))
                 .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
         verifyNoInteractions(repository);
     }

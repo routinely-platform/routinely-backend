@@ -1,6 +1,7 @@
 package com.routinely.challenge_service.infrastructure.kafka;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.routinely.challenge_service.application.event.ChallengeMemberJoinedEvent;
@@ -156,13 +157,21 @@ public class ChallengeRankingInboxConsumer {
         }
     }
 
-    /** 본문을 트리로 읽는다. 로그에는 위치와 길이만 남긴다 — 원문은 DLT에 남는다. */
+    /**
+     * 본문을 트리로 읽는다. 로그에는 위치와 길이만 남긴다 — 원문은 DLT에 남는다.
+     *
+     * <p><b>중복 키는 형식 오류다.</b> 트리는 중복 키의 마지막 값만 남겨, 앞선 값의 타입 오류
+     * ({@code "challengeId":"x","challengeId":null})를 가리고 개인 이벤트로 건너뛰게 만든다.
+     * 발행 측은 Map으로 본문을 만들어 중복 키가 나올 수 없다.
+     */
     private JsonNode readTree(ConsumerRecord<String, String> record) {
         String message = record.value();
         JsonNode tree = null;
         if (message != null) {
             try {
-                tree = objectMapper.readTree(message);
+                tree = objectMapper.reader()
+                        .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                        .readTree(message);
             } catch (JsonProcessingException e) {
                 logInvalid("역직렬화 실패로", record);
                 throw new BusinessException(INVALID_EVENT_MESSAGE,
