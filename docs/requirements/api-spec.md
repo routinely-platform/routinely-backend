@@ -1311,3 +1311,4 @@ data: {"notificationId":2,"type":"CHALLENGE_EVENT","title":"새 멤버가 참여
 | `FILE_UPLOAD_FAILED` | 500 | 파일 읽기 · 저장소 업로드 실패 |
 | `FILE_DELETE_FAILED` | 500 | 저장소 삭제 실패 — 지금 REST 경로는 삭제 실패를 삼켜 응답으로 나가지 않는다 |
 | `SERVICE_UNAVAILABLE` | 503 | 일시적 서버 문제 (Circuit Breaker 등) |
+| `INVALID_EVENT_MESSAGE` | — | **REST 응답에 쓰이지 않는다.** Kafka 리스너가 Inbox에 저장할 수 없는 메시지(깨진 JSON · `eventId` 누락)에 던지고, 컨슈머 에러 핸들러가 재시도 없이 DLT로 보낸다(#235) |

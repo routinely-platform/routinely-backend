@@ -2,6 +2,7 @@ package com.routinely.routine_service.application.challenge;
 
 import com.routinely.routine_service.application.execution.dto.ExecutionViewStatus;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.routinely.core.constant.KafkaTopics;
 import com.routinely.core.schedule.ScheduleType;
 import com.routinely.jpa.config.JpaAuditingConfig;
 import com.routinely.routine_service.application.event.RoutineEventPublisherImpl;
@@ -16,6 +17,7 @@ import com.routinely.routine_service.domain.outbox.RoutineOutboxRepository;
 import com.routinely.routine_service.domain.routine.Routine;
 import com.routinely.routine_service.domain.routine.RoutineRepository;
 import com.routinely.routine_service.infrastructure.kafka.ChallengeStartedConsumer;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -98,7 +100,7 @@ class ChallengeStartedIntegrationTest {
 
     /** 수신 → 저장된 Inbox ID. */
     private Long receive(String message) {
-        consumer.consume(message);
+        consumer.consume(new ConsumerRecord<>(KafkaTopics.CHALLENGE_STARTED, 0, 0L, null, message));
         return inboxRepository.findIdsByStatus(InboxStatus.RECEIVED,
                 org.springframework.data.domain.PageRequest.of(0, 100)).getLast();
     }
@@ -189,8 +191,8 @@ class ChallengeStartedIntegrationTest {
     void consume_sameEventIdTwice_storesOnce() {
         String message = message("evt-1", 5L, END.toString(), 100L);
 
-        consumer.consume(message);
-        consumer.consume(message);
+        consumer.consume(new ConsumerRecord<>(KafkaTopics.CHALLENGE_STARTED, 0, 0L, null, message));
+        consumer.consume(new ConsumerRecord<>(KafkaTopics.CHALLENGE_STARTED, 0, 0L, null, message));
 
         assertThat(inboxRepository.count()).isEqualTo(1);
     }

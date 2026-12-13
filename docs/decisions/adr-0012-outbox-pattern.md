@@ -146,6 +146,19 @@ FOR UPDATE SKIP LOCKED
 
 ---
 
+## 개정 (2026-12-09, #235) — 수신 실패 격리는 직접 발행한다
+
+컨슈머 에러 핸들러의 `DeadLetterPublishingRecoverer`는 `KafkaTemplate`으로 **바로** 발행한다.
+"`kafkaTemplate.send()` 직접 호출 금지"의 **유일한 예외**로 인정한다.
+
+- 이 규칙의 목적은 **도메인 변경과 이벤트 발행의 원자성**이다. DLT 발행은 받은 메시지를 옮길 뿐 도메인 변경이 없다
+- Inbox 저장이 실패하는 주된 원인은 DB 장애다. 같은 DB의 dead letter 테이블로 격리하면 그때 함께 막힌다
+- DLT 발행이 실패하면 예외가 나서 원래 오프셋을 넘기지 않는다 — 별도 재시도 장치가 필요 없다
+
+범위는 **수신 실패 격리**뿐이다. 도메인 이벤트 발행은 지금처럼 Outbox를 거친다. 상세는 ADR-0014 개정.
+
+---
+
 ## Consequences
 
 ### Positive

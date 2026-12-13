@@ -9,6 +9,7 @@ import com.routinely.routine_service.domain.inbox.RoutineInbox;
 import com.routinely.routine_service.domain.inbox.RoutineInboxRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
@@ -16,7 +17,7 @@ import org.springframework.stereotype.Component;
 import java.time.Clock;
 import java.time.LocalDateTime;
 
-import static com.routinely.core.exception.ErrorCode.INTERNAL_SERVER_ERROR;
+import static com.routinely.core.exception.ErrorCode.INVALID_EVENT_MESSAGE;
 
 /**
  * {@code challenge.started} 이벤트 Consumer. (#157, event-spec.md §3)
@@ -26,11 +27,12 @@ import static com.routinely.core.exception.ErrorCode.INTERNAL_SERVER_ERROR;
  *
  * <p><b>리스너는 페이로드 내용을 따지지 않는다.</b> 멱등성 키({@code eventId})와 집계 ID({@code challengeId})만
  * 꺼낸다. 필수 필드 누락 같은 문제는 핸들러가 처리 시점에 검증해 실패로 기록한다 — 그래야 원문과 {@code last_error}가
- * DB에 남아 보인다. 여기서 던지면 {@code DefaultErrorHandler}가 재시도 후 로그만 남기고 버린다.
+ * DB에 남아 보인다. 여기서 던지면 Inbox 단계를 건너뛰고 DLT로 빠져 원문만 남는다({@link KafkaConsumerErrorConfig}).
  *
  * <p>⚠️ 예외는 하나 — <b>JSON으로 읽을 수 없거나 {@code eventId}가 없는 메시지</b>는 Inbox 행을 만들 수 없다.
- * 이때는 던질 수밖에 없고(ChallengeRankingInboxConsumer 선례), 재시도 후 오프셋이 넘어가 사실상 유실된다.
- * <b>로그가 유일한 흔적</b>이므로 {@code ERROR} 레벨로 받은 문자열 전문을 남긴다.
+ * 이때는 {@code INVALID_EVENT_MESSAGE}로 던진다. 에러 핸들러가 재시도 없이 {@code challenge.started-dlt}로 보낸다(#235).
+ * {@code ERROR} 로그에는 토픽 · 파티션 · 오프셋 · 길이만 남긴다 — <b>원문은 DLT에만 둔다</b>(로그 보관 범위에 본문을 퍼뜨리지 않는다).
+ * 원인 예외도 여기서 찍지 않는다. Jackson 예외 메시지에 본문 일부가 들어가기 때문이다 — 예외는 DLT 격리 로그가 남긴다.
  *
  * <p>멱등성은 두 단계로 보장한다.
  * <ol>
@@ -55,8 +57,9 @@ public class ChallengeStartedConsumer {
             topics = KafkaTopics.CHALLENGE_STARTED,
             groupId = "routine-service.challenge.started"
     )
-    public void consume(String message) {
-        Envelope envelope = readEnvelope(message);
+    public void consume(ConsumerRecord<String, String> record) {
+        String message = record.value();
+        Envelope envelope = readEnvelope(record);
 
         // 1차 멱등성: 일반적인 중복 수신은 사전 조회로 거른다.
         if (inboxRepository.existsByMessageId(envelope.eventId())) {
@@ -82,25 +85,36 @@ public class ChallengeStartedConsumer {
 
     /**
      * 멱등성 키와 집계 ID만 꺼낸다. 이 둘 없이는 Inbox 행을 만들 수 없어 여기서 실패시킨다.
-     * 파싱이 안 되니 다른 필드를 뽑으려 하지 않고 <b>받은 문자열을 그대로</b> 로그에 남긴다 — 복구 근거는 이것뿐이다.
+     * 로그에는 위치와 길이만 남긴다. 원문은 DLT에 남는다.
      */
-    private Envelope readEnvelope(String message) {
+    private Envelope readEnvelope(ConsumerRecord<String, String> record) {
+        String message = record.value();
+        if (message == null) {
+            // 값이 없는 레코드(tombstone)는 읽을 본문이 없다 — 형식 오류로 바로 격리한다
+            logInvalid("본문이 비어", record);
+            throw new BusinessException(INVALID_EVENT_MESSAGE,
+                    "%s 이벤트 본문이 비어 있습니다.".formatted(KafkaTopics.CHALLENGE_STARTED));
+        }
         Envelope envelope;
         try {
             envelope = objectMapper.readValue(message, Envelope.class);
         } catch (JsonProcessingException e) {
-            log.error("[Inbox] 역직렬화 실패로 저장할 수 없는 메시지 - eventType: {}, message: {}",
-                    KafkaTopics.CHALLENGE_STARTED, message, e);
-            throw new BusinessException(INTERNAL_SERVER_ERROR,
+            logInvalid("역직렬화 실패로", record);
+            throw new BusinessException(INVALID_EVENT_MESSAGE,
                     "%s 이벤트 역직렬화에 실패했습니다.".formatted(KafkaTopics.CHALLENGE_STARTED), e);
         }
         if (envelope == null || envelope.eventId() == null || envelope.eventId().isBlank()) {
-            log.error("[Inbox] eventId가 없어 저장할 수 없는 메시지 - eventType: {}, message: {}",
-                    KafkaTopics.CHALLENGE_STARTED, message);
-            throw new BusinessException(INTERNAL_SERVER_ERROR,
+            logInvalid("eventId가 없어", record);
+            throw new BusinessException(INVALID_EVENT_MESSAGE,
                     "%s 이벤트에 eventId가 없습니다.".formatted(KafkaTopics.CHALLENGE_STARTED));
         }
         return envelope;
+    }
+
+    private static void logInvalid(String reason, ConsumerRecord<String, String> record) {
+        log.error("[Inbox] {} 저장할 수 없는 메시지 - topic: {}, partition: {}, offset: {}, length: {}",
+                reason, record.topic(), record.partition(), record.offset(),
+                record.value() == null ? 0 : record.value().length());
     }
 
     /** Inbox 저장에 필요한 두 값. 나머지 필드는 원문으로 저장하고 핸들러가 읽는다. */

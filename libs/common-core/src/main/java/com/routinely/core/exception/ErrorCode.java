@@ -55,7 +55,10 @@ public enum ErrorCode {
     FILE_DELETE_FAILED("FILE_DELETE_FAILED", "파일 삭제에 실패했습니다.", ErrorStatus.INTERNAL_SERVER_ERROR),
     EMPTY_FILE("EMPTY_FILE", "빈 파일은 업로드할 수 없습니다.", ErrorStatus.BAD_REQUEST),
     UNSUPPORTED_IMAGE_TYPE("UNSUPPORTED_IMAGE_TYPE", "지원하지 않는 이미지 형식입니다.", ErrorStatus.BAD_REQUEST),
-    FILE_SIZE_EXCEEDED("FILE_SIZE_EXCEEDED", "파일 크기가 허용 범위를 초과했습니다.", ErrorStatus.BAD_REQUEST);
+    FILE_SIZE_EXCEEDED("FILE_SIZE_EXCEEDED", "파일 크기가 허용 범위를 초과했습니다.", ErrorStatus.BAD_REQUEST),
+
+    // Kafka 리스너 — REST 응답에 쓰이지 않는다. 컨슈머 에러 핸들러가 재시도 없이 DLT로 보낼 메시지를 이 코드로 가린다(#235)
+    INVALID_EVENT_MESSAGE("INVALID_EVENT_MESSAGE", "이벤트 메시지 형식이 올바르지 않습니다.", ErrorStatus.INTERNAL_SERVER_ERROR);
 
     private final String code;
     private final String message;
