@@ -83,7 +83,7 @@ DELETE challenge_member_summary  →  challenge_members  →  challenges   (한 
 
 ### 2.6 `challenge.member.left` 구독자를 셋으로 늘린다
 
-지금 구독자는 ChatService뿐이라 **ADR-0038이 약속한 "챌린지에서 빠지는 수단은 탈퇴 하나"가 실제로는
+결정 당시(2026-08) 구독자는 ChatService뿐이라(실제로는 Chat 리스너도 없었다) **ADR-0038이 약속한 "챌린지에서 빠지는 수단은 탈퇴 하나"가 실제로는
 배선되어 있지 않다.** 탈퇴해도 챌린지 루틴이 활성으로 남아 오늘 할 일에 계속 뜨고, 개인이 내릴 수도 없다.
 
 | 구독자 | 할 일 |
@@ -95,6 +95,19 @@ DELETE challenge_member_summary  →  challenge_members  →  challenges   (한 
 하드 삭제가 아니라 비활성화인 이유는 `routine_executions.routine_id` FK 때문이다. 행을 지우면
 **실행 기록도 함께 지워야 해서 지난 인증이 사라진다.** 비활성화하면 중단 규칙(ADR-0038)이 그대로
 적용되어 오늘 할 일·달성률에서는 빠지고 **달력의 완료 이력은 남는다.**
+
+> **구현 (#158, 2026-12-14)** — RoutineService · ChallengeService(랭킹) 구독 ✅. ChatService는 아직 ⬜(리스너 없음).
+>
+> - **페이로드에 `challengeStatus`를 싣는다** — 챌린지 행을 잠근 직후, 탈퇴 처리로 바뀌기 전 상태. 혼자 남은 방장이
+>   `ACTIVE` 챌린지를 나가 `end()`되더라도 `ACTIVE`가 실린다(event-spec §5)
+> - **RoutineService** — 잠금 조회 후 판정. `WAITING`이면 루틴이 있어도 건드리지 않는다(챌린지 루틴은 `challenge.started`에서만
+>   생기므로, 시작 전 탈퇴 때 보이는 루틴은 재참여한 멤버십 것이다). 그 밖에 루틴이 있으면 `deactivate()` + 같은 트랜잭션에서
+>   `routine.notification.scheduled`(`active=false`). 루틴이 없으면 `challenge.started` 미처리로 보고 Inbox 재시도 → 한도 초과 `FAILED`
+> - **ChallengeService(랭킹)** — 멤버 행을 잠그고 지금도 `ACTIVE`가 아닐 때만 `ZREM`. summary는 남기고, 재참여 `joined`가 그 점수로
+>   ZSET에 복원한다. 멤버 버전 없이 joined/left 순서 역전을 흡수한다 — 버전은 routine-service가 `joined`를 구독하는 v2(#118)에서 넣는다
+> - **알려진 한계** — (1) 재시도는 시간을 보장하지 않는다: `started`가 `left`의 재시도 한도 안에 처리되지 않으면 `left`는 `FAILED`로
+>   남고 수동 재처리가 필요하다. (2) ZSET은 파생 캐시이고 재구축 경로가 없다: 재참여 `joined`가 Redis 쓰기 실패로 `FAILED`되면
+>   DB는 `ACTIVE`인데 ZSET에서 빠진 채 남는다
 
 ---
 

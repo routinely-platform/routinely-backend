@@ -141,7 +141,7 @@ NotificationService도 구독하지 않는다. 발송 직전 gRPC CheckNotificat
 | Partition Key | `userId` |
 | Consumer Group | `notification-service.routine.notification.scheduled` |
 
-**현재 배선** — 개인 루틴 시작·정의/선호 수정·중단. 챌린지 시작 #157과 탈퇴 비활성 #158은 해당 경로 구현 시 RoutineEventPublisher를 호출한다.
+**현재 배선** — 발행은 아래 발행 시점 전부 배선됐다(개인 루틴 시작·정의/선호 수정·중단 · 챌린지 시작 #157 · 탈퇴 비활성 #158). **NotificationService 소비는 아직 없다**(v2 #68) — 그동안 메시지는 토픽 보존 기간 동안만 남는다.
 
 **발행 시점** — 루틴 시작(개인 · 챌린지 #157) · 선호 시각/요일 수정 · 정의 수정 · 중단 · 챌린지 탈퇴 비활성(#158)
 
@@ -296,7 +296,8 @@ NotificationService도 구독하지 않는다. 발송 직전 gRPC CheckNotificat
 **소비자 처리**
 
 - **ChallengeService** (`challenge-service.ranking.member.joined`): 랭킹 행 초기화 (#48) — 0회 summary + `ZADD 0`.
-  방장도 이 경로로 시드를 받아 첫 인증 전에도 랭킹 목록 · `totalMembers`에 포함된다 (#183)
+  방장도 이 경로로 시드를 받아 첫 인증 전에도 랭킹 목록 · `totalMembers`에 포함된다 (#183).
+  summary 행이 이미 있으면(재참여 · 완료 이벤트가 먼저 처리됨) 0으로 되돌리지 않고, 멤버가 지금 `ACTIVE`면 **기존 점수로 `ZADD`** 한다 (#158)
 - 🔵 **v2 RoutineService**: `ACTIVE` 재참여 시 챌린지 루틴 인스턴스 복원 (#118)
 - 🔵 **v2 ChatService**: `ACTIVE` 참여 시 `chat_room_members` 추가 + SYSTEM 메시지
 
@@ -323,7 +324,8 @@ NotificationService도 구독하지 않는다. 발송 직전 gRPC CheckNotificat
   "occurredAt": "2025-02-15T10:00:00Z",
   "challengeId": 5,
   "userId": 1,
-  "reason": "LEFT"
+  "reason": "LEFT",
+  "challengeStatus": "ACTIVE"
 }
 ```
 
@@ -332,11 +334,22 @@ NotificationService도 구독하지 않는다. 발송 직전 gRPC CheckNotificat
 | `challengeId` | long | ✅ | 챌린지 ID |
 | `userId` | long | ✅ | 탈퇴/추방된 사용자 ID |
 | `reason` | string | ✅ | `LEFT` \| `EXPELLED` |
+| `challengeStatus` | string | ✅ | `WAITING` \| `ACTIVE` \| `ENDED` — **탈퇴 트랜잭션이 챌린지 행을 잠근 직후, 탈퇴 처리로 바뀌기 전의 상태** (#158). 혼자 남은 방장이 `ACTIVE` 챌린지를 나가면 같은 트랜잭션에서 `ENDED`로 바뀌지만 여기에는 `ACTIVE`가 실린다. `ENDED`는 이미 끝난 챌린지에서 탈퇴할 때만 실린다 |
 
 **소비자 처리**
 
-- **RoutineService**: 그 멤버의 챌린지 루틴을 `is_active = false`로. 실행 기록은 남긴다 — 달력에 그대로 보인다 (#158, ADR-0038)
-- **ChallengeService** (`challenge-service.ranking.member.left`): 랭킹 제외 — ZSET `ZREM`, summary 행은 유지 (#158)
+- **RoutineService** (`routine-service.challenge.member.left`, #158): 잠금 조회(`findLockedByChallengeIdAndUserId`)로 그 멤버의 챌린지 루틴을 읽고 `challengeStatus`로 판정한다. 하드 삭제하지 않는다 — 실행 기록은 남아 달력에 그대로 보인다 (ADR-0038)
+
+  | `challengeStatus` | 루틴 있음 | 루틴 없음 |
+  |---|---|---|
+  | `WAITING` | **건드리지 않는다** — 챌린지 루틴은 `challenge.started`에서만 생기므로, 시작 전 탈퇴 때 보이는 루틴은 재참여한 뒤의 멤버십 것이다 | PROCESSED (할 일 없음) |
+  | `ACTIVE` · `ENDED` | `deactivate()` + 같은 트랜잭션에서 `routine.notification.scheduled`(`active=false`). 이미 비활성이어도 다시 싣는다 — revision이 붙은 스냅샷이라 소비자가 덮어쓴다(개인 루틴 중단과 같다) | `challenge.started` 미처리로 보고 **예외 → Inbox 재시도**, `MAX_RETRY`(5) 초과 실패 기록에서 `FAILED` |
+
+  - `challengeStatus`가 없거나 위 세 값이 아니면 리스너가 **형식 오류**로 `challenge.member.left-dlt`에 격리한다. 이 소비 그룹은 커밋된 오프셋이 없으면 브로커에 아직 보존된 가장 오래된 레코드부터 읽으므로(`auto-offset-reset: earliest`) 필드가 생기기 전의 `left`가 여기로 갈 수 있다
+  - 리스너는 판정 입력을 **수신 단계에서** 검사해 어긋나면 같은 DLT로 보낸다 — 중복 키(ADR-0014) · `eventId` 텍스트 · `challengeId` · `userId` **정수 노드**(`200.9` · `"200"` 거부 — Jackson 기본값은 소수를 잘라 받는다) · 나머지 필드 타입. 처리 단계로 넘어간 메시지는 형식 오류로 실패하지 않으므로, 처리 실패 로그에 본문 조각이 든 Jackson 예외가 남지 않는다
+  - **알려진 한계:** 재시도는 시간을 보장하지 않는다. Inbox 스케줄러는 `RECEIVED`를 ID순 100건씩 처리하고 같은 `aggregate_id`를 보류하지 않으므로, `challenge.started`가 `left`의 재시도 한도 안에 처리되지 않으면 `left`는 `FAILED`로 남고 수동 재처리가 필요하다. 그동안 탈퇴 멤버의 루틴이 켜진 채 남는다(완료는 gRPC 멤버 검증에서 막힌다)
+- **ChallengeService** (`challenge-service.ranking.member.left`, #158): 멤버 행을 잠그고 **지금도 `ACTIVE`가 아닐 때만** ZSET `ZREM`. summary 행은 지우지 않는다 — 재참여 `challenge.member.joined`가 그 점수로 ZSET에 복원한다
+  - 멤버 버전 없이 joined/left 순서 역전을 흡수한다 — 두 처리 모두 DB의 현재 멤버 상태로 판단하므로 소비 순서와 무관하게 수렴한다. **단, 모든 이벤트가 성공 처리될 때만이다.** ZREM 뒤 재참여 `joined`의 Redis 쓰기가 재시도 한도를 넘기면 DB는 `ACTIVE`인데 ZSET에서 빠진 채 남는다 — ZSET 재구축 경로가 없는 기존 한계다. 멤버 버전은 routine-service가 `joined`를 소비하는 v2(#118)에서 넣는다
 - **ChatService**: `chat_room_members` 비활성화 + `left_at` · `newLeaderUserId`가 있으면 `OWNER` 승계 · SYSTEM 메시지. **방이 아직 없으면(`WAITING`) 할 일이 없다**
 - **NotificationService**: `newLeaderUserId`가 있으면 **새 방장에게** `CHALLENGE_EVENT`(방장 승계) (`policies.md` §8).
   알림 제목에 챌린지 이름이 필요하다 — notification-service는 챌린지 정보를 갖지 않으므로 **`challengeName`을 페이로드에 싣는다**(`newLeaderUserId`와 함께 #159)
