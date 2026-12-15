@@ -111,9 +111,14 @@ class ChallengeMemberLeftConsumerTest {
             "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200.9,\"challengeStatus\":\"ACTIVE\"}",
             "{\"eventId\":\"e\",\"challengeId\":\"5\",\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
             "{\"eventId\":7,\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
-            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\",\"reason\":{\"x\":1}}"
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\",\"reason\":{\"x\":1}}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\",\"reason\":123}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\",\"reason\":\"LEFT\",\"occurredAt\":true}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\",\"reason\":\"LEFT\"}{}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\",\"reason\":\"LEFT\"} trailing"
     })
-    @DisplayName("상태값이_틀리거나_eventId가_없거나_id가_정수가_아니거나_필드타입이_틀리거나_JSON객체가_아니면_형식오류로_던진다")
+    @DisplayName("상태값이_틀리거나_eventId가_없거나_id가_정수가_아니거나_필드타입이_틀리거나_JSON객체가_아니거나_뒤에_토큰이_남으면_형식오류로_던진다")
     void consume_invalid_throwsInvalidMessage(String message) {
         assertThatThrownBy(() -> consumer.consume(record(message)))
                 .isInstanceOfSatisfying(BusinessException.class,

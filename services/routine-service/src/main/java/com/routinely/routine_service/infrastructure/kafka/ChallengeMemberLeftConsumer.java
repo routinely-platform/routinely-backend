@@ -102,6 +102,11 @@ public class ChallengeMemberLeftConsumer {
             logInvalid("challengeStatus가 없거나 알 수 없는 값이어서", record);
             throw invalid("challengeStatus가 없거나 알 수 없는 값입니다.");
         }
+        // 판정에 쓰지 않지만 계약의 필수 문자열이다 — treeToValue는 숫자 · 불리언도 문자열로 바꿔 받는다
+        if (!isText(tree.get("reason")) || !isText(tree.get("occurredAt"))) {
+            logInvalid("reason · occurredAt이 문자열이 아니어서", record);
+            throw invalid("reason · occurredAt이 문자열이 아닙니다.");
+        }
         try {
             return objectMapper.treeToValue(tree, ChallengeMemberLeftPayload.class);
         } catch (JsonProcessingException e) {
@@ -119,6 +124,8 @@ public class ChallengeMemberLeftConsumer {
             try {
                 tree = objectMapper.reader()
                         .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                        // 첫 값 뒤에 남은 토큰도 형식 오류다 — readTree는 첫 값만 읽고, 원문은 jsonb 저장에서 거절돼 재시도로 빠진다
+                        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                         .readTree(message);
             } catch (JsonProcessingException e) {
                 logInvalid("역직렬화 실패로", record);

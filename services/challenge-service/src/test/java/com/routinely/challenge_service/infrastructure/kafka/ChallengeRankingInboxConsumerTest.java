@@ -75,6 +75,37 @@ class ChallengeRankingInboxConsumerTest {
         verifyNoInteractions(repository);
     }
 
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200.9,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":\"200\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5.9,\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":\"5\",\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"challengeStatus\":\"ACTIVE\"}"
+    })
+    @DisplayName("탈퇴 이벤트의 challengeId · userId가 정수 노드가 아니면 바꿔 받지 않고 형식 오류로 던진다")
+    void consumeMemberLeft_nonIntegralId_throwsInvalidMessage(String message) {
+        var record = new ConsumerRecord<>("challenge.member.left", 0, 0L, "5", message);
+        assertThatThrownBy(() -> consumer.consumeMemberLeft(record))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE));
+        verifyNoInteractions(repository);
+    }
+
+    @Test @DisplayName("첫 JSON 값 뒤에 토큰이 남으면 저장을 시도하지 않고 형식 오류로 던진다")
+    void consume_trailingTokens_throwsInvalidMessage() {
+        String left = """
+                {"eventId":"left-1","occurredAt":"2026-09-23T00:00:00Z","challengeId":5,"userId":7,
+                 "reason":"LEFT","challengeStatus":"ACTIVE"}{}""";
+        assertThatThrownBy(() -> consumer.consumeMemberLeft(
+                new ConsumerRecord<>("challenge.member.left", 0, 0L, "5", left)))
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        assertThatThrownBy(() -> consumer.consumeRoutineExecutionCompleted(completed(EVENT + " trailing")))
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        verifyNoInteractions(repository);
+    }
+
     @Test @DisplayName("개인 루틴 완료와 취소는 랭킹 Inbox에 넣지 않는다")
     void consume_personal_ignores() {
         String personal = "{\"eventId\":\"personal\",\"challengeId\":null,\"userId\":7}";

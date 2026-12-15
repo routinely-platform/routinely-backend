@@ -87,7 +87,14 @@ public class ChallengeRankingInboxConsumer {
             groupId = "challenge-service.ranking.member.left"
     )
     public void consumeMemberLeft(ConsumerRecord<String, String> record) {
-        ChallengeMemberLeftEvent payload = convert(readTree(record), ChallengeMemberLeftEvent.class, record);
+        JsonNode tree = readTree(record);
+        // ZREM 대상 ID다 — Jackson 기본값은 200.9 · "200"을 200으로 바꿔 받으므로 정수 노드만 허용한다
+        if (!isLong(tree.get("challengeId")) || !isLong(tree.get("userId"))) {
+            logInvalid("challengeId · userId가 정수가 아니어서", record);
+            throw new BusinessException(INVALID_EVENT_MESSAGE,
+                    "%s 이벤트의 challengeId · userId가 정수가 아닙니다.".formatted(KafkaTopic.CHALLENGE_MEMBER_LEFT));
+        }
+        ChallengeMemberLeftEvent payload = convert(tree, ChallengeMemberLeftEvent.class, record);
         requireEventId(payload.eventId(), KafkaTopic.CHALLENGE_MEMBER_LEFT, record);
         store(payload.eventId(), KafkaTopic.CHALLENGE_MEMBER_LEFT, record, payload.challengeId());
     }
@@ -183,6 +190,8 @@ public class ChallengeRankingInboxConsumer {
             try {
                 tree = objectMapper.reader()
                         .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                        // 첫 값 뒤에 남은 토큰도 형식 오류다 — readTree는 첫 값만 읽고, 원문은 jsonb 저장에서 거절돼 재시도로 빠진다
+                        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                         .readTree(message);
             } catch (JsonProcessingException e) {
                 logInvalid("역직렬화 실패로", record);
@@ -207,6 +216,10 @@ public class ChallengeRankingInboxConsumer {
             throw new BusinessException(INVALID_EVENT_MESSAGE,
                     "%s 이벤트 역직렬화에 실패했습니다.".formatted(record.topic()), e);
         }
+    }
+
+    private static boolean isLong(JsonNode node) {
+        return node != null && node.isIntegralNumber() && node.canConvertToLong();
     }
 
     private static void logInvalid(String reason, ConsumerRecord<String, String> record) {
