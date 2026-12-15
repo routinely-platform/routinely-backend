@@ -96,27 +96,30 @@ class ChallengeMemberLeftConsumerTest {
         assertThat(output).contains("offset: 7").doesNotContain("evt-old");
     }
 
+    // 각 입력은 정상 메시지에서 결함 하나만 바꾼 것이다 — 앞선 검사가 빠져도 뒤 검사가 같은 예외로 가려 주지 않게 한다
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {
-            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"DELETED\"}",
-            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"waiting\"}",
-            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":null}",
-            "{\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
-            "{\"eventId\":\" \",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"DELETED\"}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"waiting\"}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":null}",
+            "{\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\" \",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":7,\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"}",
             "not-json",
             "[]",
             "null",
-            "{\"eventId\":\"e\",\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
-            "{\"eventId\":\"e\",\"challengeId\":5,\"challengeStatus\":\"ACTIVE\"}",
-            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200.9,\"challengeStatus\":\"ACTIVE\"}",
-            "{\"eventId\":\"e\",\"challengeId\":\"5\",\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
-            "{\"eventId\":7,\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
-            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\",\"reason\":{\"x\":1}}",
-            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\",\"reason\":123}",
-            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\",\"reason\":\"LEFT\",\"occurredAt\":true}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200.9,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":\"5\",\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":{\"x\":1},\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":123,\"challengeStatus\":\"ACTIVE\"}",
             "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
-            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\",\"reason\":\"LEFT\"}{}",
-            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\",\"reason\":\"LEFT\"} trailing"
+            "{\"eventId\":\"e\",\"occurredAt\":true,\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"}{}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"} trailing"
     })
     @DisplayName("상태값이_틀리거나_eventId가_없거나_id가_정수가_아니거나_필드타입이_틀리거나_JSON객체가_아니거나_뒤에_토큰이_남으면_형식오류로_던진다")
     void consume_invalid_throwsInvalidMessage(String message) {
@@ -124,6 +127,16 @@ class ChallengeMemberLeftConsumerTest {
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE));
         verifyNoInteractions(inboxRepository);
+    }
+
+    @Test
+    @DisplayName("eventId가_정확히_100자면_저장한다")
+    void consume_eventIdAtLimit_stores() {
+        String id = "a".repeat(100);
+        consumer.consume(record(MESSAGE.replace("evt-left", id)));
+        ArgumentCaptor<RoutineInbox> captor = ArgumentCaptor.forClass(RoutineInbox.class);
+        verify(inboxRepository).save(captor.capture());
+        assertThat(captor.getValue().getMessageId()).isEqualTo(id);
     }
 
     @Test

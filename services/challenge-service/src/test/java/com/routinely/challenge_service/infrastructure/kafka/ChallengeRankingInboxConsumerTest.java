@@ -93,6 +93,30 @@ class ChallengeRankingInboxConsumerTest {
         verifyNoInteractions(repository);
     }
 
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "{\"eventId\":123,\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\"}"
+    })
+    @DisplayName("탈퇴 이벤트의 eventId가 숫자이거나 message_id 길이(100)를 넘으면 저장하지 않고 형식 오류로 던진다")
+    void consumeMemberLeft_invalidEventId_throwsInvalidMessage(String message) {
+        var record = new ConsumerRecord<>("challenge.member.left", 0, 0L, "5", message);
+        assertThatThrownBy(() -> consumer.consumeMemberLeft(record))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE));
+        verifyNoInteractions(repository);
+    }
+
+    @Test @DisplayName("탈퇴 이벤트의 eventId가 정확히 100자면 저장한다")
+    void consumeMemberLeft_eventIdAtLimit_stores() {
+        String id = "a".repeat(100);
+        String left = "{\"eventId\":\"" + id + "\",\"challengeId\":5,\"userId\":7,\"challengeStatus\":\"ACTIVE\"}";
+        consumer.consumeMemberLeft(new ConsumerRecord<>("challenge.member.left", 0, 0L, "5", left));
+        var captor = ArgumentCaptor.forClass(ChallengeInbox.class);
+        verify(repository).save(captor.capture());
+        assertThat(captor.getValue().getMessageId()).isEqualTo(id);
+    }
+
     @Test @DisplayName("첫 JSON 값 뒤에 토큰이 남으면 저장을 시도하지 않고 형식 오류로 던진다")
     void consume_trailingTokens_throwsInvalidMessage() {
         String left = """

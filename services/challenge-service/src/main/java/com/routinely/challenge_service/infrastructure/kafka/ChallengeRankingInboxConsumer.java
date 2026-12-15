@@ -68,6 +68,9 @@ public class ChallengeRankingInboxConsumer {
     /** 챌린지 루틴 이벤트에만 실리는 랭킹 스냅샷 필드. 개인 이벤트는 키째 생략한다(event-spec). */
     private static final List<String> RANKING_FIELDS = List.of("acceptedCount", "reachedAt", "revision");
 
+    /** {@code challenge_inbox.message_id} 컬럼 길이(V1__init.sql). */
+    private static final int MAX_MESSAGE_ID_LENGTH = 100;
+
     private final ChallengeInboxRepository inboxRepository;
     private final ObjectMapper objectMapper;
     private final Clock clock;
@@ -88,6 +91,12 @@ public class ChallengeRankingInboxConsumer {
     )
     public void consumeMemberLeft(ConsumerRecord<String, String> record) {
         JsonNode tree = readTree(record);
+        // 멱등성 키다 — DTO로 바꾸면 숫자 123도 "123"이 되고, 101자 이상은 저장에서 거절돼 저장 장애용 재시도를 탄다
+        if (!isMessageId(tree.get("eventId"))) {
+            logInvalid("eventId가 없거나 형식이 맞지 않아", record);
+            throw new BusinessException(INVALID_EVENT_MESSAGE,
+                    "%s 이벤트의 eventId가 없거나 형식이 맞지 않습니다.".formatted(KafkaTopic.CHALLENGE_MEMBER_LEFT));
+        }
         // ZREM 대상 ID다 — Jackson 기본값은 200.9 · "200"을 200으로 바꿔 받으므로 정수 노드만 허용한다
         if (!isLong(tree.get("challengeId")) || !isLong(tree.get("userId"))) {
             logInvalid("challengeId · userId가 정수가 아니어서", record);
@@ -216,6 +225,12 @@ public class ChallengeRankingInboxConsumer {
             throw new BusinessException(INVALID_EVENT_MESSAGE,
                     "%s 이벤트 역직렬화에 실패했습니다.".formatted(record.topic()), e);
         }
+    }
+
+    /** 공백 아닌 문자열이고 {@code challenge_inbox.message_id}({@code VARCHAR(100)})에 들어가는 길이. */
+    private static boolean isMessageId(JsonNode node) {
+        return node != null && node.isTextual() && !node.textValue().isBlank()
+                && node.textValue().length() <= MAX_MESSAGE_ID_LENGTH;
     }
 
     private static boolean isLong(JsonNode node) {

@@ -346,10 +346,10 @@ NotificationService도 구독하지 않는다. 발송 직전 gRPC CheckNotificat
   | `ACTIVE` · `ENDED` | `deactivate()` + 같은 트랜잭션에서 `routine.notification.scheduled`(`active=false`). 이미 비활성이어도 다시 싣는다 — revision이 붙은 스냅샷이라 소비자가 덮어쓴다(개인 루틴 중단과 같다) | `challenge.started` 미처리로 보고 **예외 → Inbox 재시도**, `MAX_RETRY`(5) 초과 실패 기록에서 `FAILED` |
 
   - `challengeStatus`가 없거나 위 세 값이 아니면 리스너가 **형식 오류**로 `challenge.member.left-dlt`에 격리한다. 이 소비 그룹은 커밋된 오프셋이 없으면 브로커에 아직 보존된 가장 오래된 레코드부터 읽으므로(`auto-offset-reset: earliest`) 필드가 생기기 전의 `left`가 여기로 갈 수 있다
-  - 리스너는 판정 입력을 **수신 단계에서** 검사해 어긋나면 같은 DLT로 보낸다 — 중복 키(ADR-0014) · 첫 JSON 값 뒤에 남은 토큰 · `eventId` 텍스트 · `challengeId` · `userId` **정수 노드**(`200.9` · `"200"` 거부 — Jackson 기본값은 소수를 잘라 받는다) · `reason` · `occurredAt` 문자열 · 나머지 필드 타입. 처리 단계로 넘어간 메시지는 형식 오류로 실패하지 않으므로, 처리 실패 로그에 본문 조각이 든 Jackson 예외가 남지 않는다
+  - 리스너는 판정 입력을 **수신 단계에서** 검사해 어긋나면 같은 DLT로 보낸다 — 중복 키(ADR-0014) · 첫 JSON 값 뒤에 남은 토큰 · `eventId` 텍스트(100자 이하 — `message_id VARCHAR(100)`) · `challengeId` · `userId` **정수 노드**(`200.9` · `"200"` 거부 — Jackson 기본값은 소수를 잘라 받는다) · `reason` · `occurredAt` 문자열 · 나머지 필드 타입. 처리 단계로 넘어간 메시지는 형식 오류로 실패하지 않으므로, 처리 실패 로그에 본문 조각이 든 Jackson 예외가 남지 않는다
   - **알려진 한계:** 재시도는 시간을 보장하지 않는다. Inbox 스케줄러는 `RECEIVED`를 ID순 100건씩 처리하고 같은 `aggregate_id`를 보류하지 않으므로, `challenge.started`가 `left`의 재시도 한도 안에 처리되지 않으면 `left`는 `FAILED`로 남고 수동 재처리가 필요하다. 그동안 탈퇴 멤버의 루틴이 켜진 채 남는다(완료는 gRPC 멤버 검증에서 막힌다)
 - **ChallengeService** (`challenge-service.ranking.member.left`, #158): 멤버 행을 잠그고 **지금도 `ACTIVE`가 아닐 때만** ZSET `ZREM`. summary 행은 지우지 않는다 — 재참여 `challenge.member.joined`가 그 점수로 ZSET에 복원한다
-  - 리스너는 ZREM 대상인 `challengeId` · `userId`가 **정수 노드**가 아니면(`200.9` · `"200"`) 형식 오류로 DLT에 보낸다. 랭킹 리스너 공통으로 첫 JSON 값 뒤에 남은 토큰도 형식 오류다
+  - 리스너는 `eventId`가 100자 이하 문자열이 아니거나, ZREM 대상인 `challengeId` · `userId`가 **정수 노드**가 아니면(`200.9` · `"200"`) 형식 오류로 DLT에 보낸다. 랭킹 리스너 공통으로 첫 JSON 값 뒤에 남은 토큰도 형식 오류다
   - 멤버 버전 없이 joined/left 순서 역전을 흡수한다 — 두 처리 모두 DB의 현재 멤버 상태로 판단하므로 소비 순서와 무관하게 수렴한다. **단, 모든 이벤트가 성공 처리될 때만이다.** ZREM 뒤 재참여 `joined`의 Redis 쓰기가 재시도 한도를 넘기면 DB는 `ACTIVE`인데 ZSET에서 빠진 채 남는다 — ZSET 재구축 경로가 없는 기존 한계다. 멤버 버전은 routine-service가 `joined`를 소비하는 v2(#118)에서 넣는다
 - **ChatService**: `chat_room_members` 비활성화 + `left_at` · `newLeaderUserId`가 있으면 `OWNER` 승계 · SYSTEM 메시지. **방이 아직 없으면(`WAITING`) 할 일이 없다**
 - **NotificationService**: `newLeaderUserId`가 있으면 **새 방장에게** `CHALLENGE_EVENT`(방장 승계) (`policies.md` §8).

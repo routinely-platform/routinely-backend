@@ -55,6 +55,9 @@ public class ChallengeMemberLeftConsumer {
 
     private static final String AGGREGATE_TYPE_CHALLENGE = "CHALLENGE";
 
+    /** {@code routine_inbox.message_id} 컬럼 길이(V1__init.sql). */
+    private static final int MAX_MESSAGE_ID_LENGTH = 100;
+
     private final RoutineInboxRepository inboxRepository;
     private final ObjectMapper objectMapper;
     private final Clock clock;
@@ -89,9 +92,10 @@ public class ChallengeMemberLeftConsumer {
 
     private ChallengeMemberLeftPayload readPayload(ConsumerRecord<String, String> record) {
         JsonNode tree = readTree(record);
-        if (!isText(tree.get("eventId"))) {
-            logInvalid("eventId가 없어", record);
-            throw invalid("eventId가 없습니다.");
+        // 멱등성 키다 — 101자 이상은 message_id(VARCHAR(100)) 저장에서 거절돼 저장 장애용 재시도를 탄다
+        if (!isText(tree.get("eventId")) || tree.get("eventId").textValue().length() > MAX_MESSAGE_ID_LENGTH) {
+            logInvalid("eventId가 없거나 형식이 맞지 않아", record);
+            throw invalid("eventId가 없거나 형식이 맞지 않습니다.");
         }
         if (!isLong(tree.get("challengeId")) || !isLong(tree.get("userId"))) {
             logInvalid("challengeId · userId가 정수가 아니어서", record);
