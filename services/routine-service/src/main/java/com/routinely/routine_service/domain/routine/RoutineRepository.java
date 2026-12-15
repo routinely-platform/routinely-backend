@@ -17,6 +17,17 @@ public interface RoutineRepository extends JpaRepository<Routine, Long> {
 
     Optional<Routine> findByIdAndUserId(Long id, Long userId);
 
+    /**
+     * 챌린지 탈퇴 처리용 잠금 조회 (#158). 부분 UNIQUE {@code uq_routines_challenge_user}(V8) 덕분에 결과는 최대 1건이다.
+     *
+     * <p>일반 SELECT 뒤 {@code deactivate()}하면, {@code @DynamicUpdate}가 없는 더티 체킹 UPDATE가 동시에 바뀐
+     * 선호값을 옛 값으로 덮어쓴다. 루틴을 고치는 다른 경로처럼 행을 잠가 읽는다.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT r FROM Routine r WHERE r.challengeId = :challengeId AND r.userId = :userId")
+    Optional<Routine> findLockedByChallengeIdAndUserId(@Param("challengeId") Long challengeId,
+                                                       @Param("userId") Long userId);
+
     /** 일괄 완료 전 챌린지 확인용 — 잠그지 않는다. 잠금은 트랜잭션 안의 서비스가 루틴마다 건다 (#58). */
     List<Routine> findAllByIdInAndUserId(List<Long> ids, Long userId);
 

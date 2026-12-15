@@ -1,0 +1,156 @@
+package com.routinely.routine_service.infrastructure.kafka;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.routinely.core.exception.BusinessException;
+import com.routinely.core.exception.ErrorCode;
+import com.routinely.core.time.RoutinelyClocks;
+import com.routinely.routine_service.domain.inbox.InboxStatus;
+import com.routinely.routine_service.domain.inbox.RoutineInbox;
+import com.routinely.routine_service.domain.inbox.RoutineInboxRepository;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.any;
+
+@ExtendWith(OutputCaptureExtension.class)
+@DisplayName("ChallengeMemberLeftConsumer")
+class ChallengeMemberLeftConsumerTest {
+
+    private static final Clock CLOCK =
+            RoutinelyClocks.micros(Clock.fixed(Instant.parse("2026-11-20T00:00:05Z"), ZoneId.of("Asia/Seoul")));
+
+    private static final String MESSAGE = """
+            {"eventId":"evt-left","occurredAt":"2026-11-20T00:00:00Z","challengeId":5,"userId":200,\
+            "reason":"LEFT","challengeStatus":"ACTIVE"}""";
+
+    private RoutineInboxRepository inboxRepository;
+    private ChallengeMemberLeftConsumer consumer;
+
+    @BeforeEach
+    void setUp() {
+        inboxRepository = mock(RoutineInboxRepository.class);
+        consumer = new ChallengeMemberLeftConsumer(inboxRepository, new ObjectMapper(), CLOCK);
+    }
+
+    private static ConsumerRecord<String, String> record(String value) {
+        return new ConsumerRecord<>("challenge.member.left", 0, 7L, "5", value);
+    }
+
+    @Test
+    @DisplayName("정상_수신시_원문을_challengeId_집합체로_RECEIVED_저장한다")
+    void consume_success() {
+        when(inboxRepository.existsByMessageId("evt-left")).thenReturn(false);
+
+        consumer.consume(record(MESSAGE));
+
+        ArgumentCaptor<RoutineInbox> captor = ArgumentCaptor.forClass(RoutineInbox.class);
+        verify(inboxRepository).save(captor.capture());
+        RoutineInbox saved = captor.getValue();
+        assertThat(saved.getMessageId()).isEqualTo("evt-left");
+        assertThat(saved.getEventType()).isEqualTo("challenge.member.left");
+        assertThat(saved.getStatus()).isEqualTo(InboxStatus.RECEIVED);
+        assertThat(saved.getAggregateType()).isEqualTo("CHALLENGE");
+        assertThat(saved.getAggregateId()).isEqualTo(5L);
+        assertThat(saved.getPayload()).isEqualTo(MESSAGE);
+    }
+
+    @Test
+    @DisplayName("같은_eventId가_이미_있으면_저장하지_않는다")
+    void consume_duplicate_skips() {
+        when(inboxRepository.existsByMessageId("evt-left")).thenReturn(true);
+
+        consumer.consume(record(MESSAGE));
+
+        verify(inboxRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("challengeStatus가_없는_옛_left는_형식오류로_던지고_로그에는_원문을_남기지_않는다")
+    void consume_missingStatus_throwsInvalidMessage(CapturedOutput output) {
+        String legacy = """
+                {"eventId":"evt-old","occurredAt":"2026-06-06T00:00:00Z","challengeId":5,"userId":200,"reason":"LEFT"}""";
+
+        assertThatThrownBy(() -> consumer.consume(record(legacy)))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE));
+        verifyNoInteractions(inboxRepository);
+        assertThat(output).contains("offset: 7").doesNotContain("evt-old");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"DELETED\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"waiting\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":null}",
+            "{\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\" \",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
+            "not-json",
+            "[]",
+            "null",
+            "{\"eventId\":\"e\",\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200.9,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":\"5\",\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":7,\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\",\"reason\":{\"x\":1}}"
+    })
+    @DisplayName("상태값이_틀리거나_eventId가_없거나_id가_정수가_아니거나_필드타입이_틀리거나_JSON객체가_아니면_형식오류로_던진다")
+    void consume_invalid_throwsInvalidMessage(String message) {
+        assertThatThrownBy(() -> consumer.consume(record(message)))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE));
+        verifyNoInteractions(inboxRepository);
+    }
+
+    @Test
+    @DisplayName("값이_없는_레코드는_형식오류로_던진다")
+    void consume_nullValue_throwsInvalidMessage() {
+        assertThatThrownBy(() -> consumer.consume(record(null)))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE));
+    }
+
+    @Test
+    @DisplayName("challengeStatus_중복키는_마지막값으로_받지않고_형식오류로_던진다")
+    void consume_duplicateStatusKey_throwsInvalidMessage() {
+        String duplicated = """
+                {"eventId":"e","challengeId":5,"userId":200,"challengeStatus":"ACTIVE","challengeStatus":"WAITING"}""";
+
+        assertThatThrownBy(() -> consumer.consume(record(duplicated)))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE));
+        verifyNoInteractions(inboxRepository);
+    }
+
+    @Test
+    @DisplayName("userId가_문자열이면_Inbox에_넣지않고_형식오류로_던지며_로그에_값을_남기지_않는다")
+    void consume_textUserId_throwsInvalidMessage_withoutLoggingValue(CapturedOutput output) {
+        String textUserId = """
+                {"eventId":"e","challengeId":5,"userId":"log-marker","challengeStatus":"ACTIVE"}""";
+
+        assertThatThrownBy(() -> consumer.consume(record(textUserId)))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE));
+        verifyNoInteractions(inboxRepository);
+        assertThat(output).contains("offset: 7").doesNotContain("log-marker");
+    }
+}
