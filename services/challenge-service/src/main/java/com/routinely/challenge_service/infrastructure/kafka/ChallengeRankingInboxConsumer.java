@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.routinely.challenge_service.application.event.ChallengeMemberJoinedEvent;
+import com.routinely.challenge_service.application.event.ChallengeMemberLeftEvent;
 import com.routinely.challenge_service.application.routine.RoutineExecutionCompletedPayload;
 import com.routinely.challenge_service.domain.inbox.ChallengeInbox;
 import com.routinely.challenge_service.domain.inbox.ChallengeInboxRepository;
@@ -25,9 +26,10 @@ import static com.routinely.core.exception.ErrorCode.INVALID_EVENT_MESSAGE;
 /**
  * 랭킹 집계용 이벤트 Consumer. (#48, ADR-0028)
  *
- * <p>세 토픽을 소비한다.
+ * <p>네 토픽을 소비한다.
  * <ul>
- *     <li>{@code challenge.member.joined} — 멤버 참여 시 0회 랭킹 행을 만들기 위함</li>
+ *     <li>{@code challenge.member.joined} — 멤버 참여 시 0회 랭킹 행을 만들고, 재참여면 기존 점수를 ZSET에 복원하기 위함</li>
+ *     <li>{@code challenge.member.left} — 탈퇴 멤버를 ZSET에서 빼기 위함(summary는 남긴다, #158)</li>
  *     <li>{@code routine.execution.completed} — 인정 횟수 갱신을 위함 (routine-service #61 발행)</li>
  *     <li>{@code routine.execution.cancelled} — 취소 후 재계산한 인정 횟수 반영</li>
  * </ul>
@@ -78,6 +80,16 @@ public class ChallengeRankingInboxConsumer {
         ChallengeMemberJoinedEvent payload = convert(readTree(record), ChallengeMemberJoinedEvent.class, record);
         requireEventId(payload.eventId(), KafkaTopic.CHALLENGE_MEMBER_JOINED, record);
         store(payload.eventId(), KafkaTopic.CHALLENGE_MEMBER_JOINED, record, payload.challengeId());
+    }
+
+    @KafkaListener(
+            topics = KafkaTopic.CHALLENGE_MEMBER_LEFT,
+            groupId = "challenge-service.ranking.member.left"
+    )
+    public void consumeMemberLeft(ConsumerRecord<String, String> record) {
+        ChallengeMemberLeftEvent payload = convert(readTree(record), ChallengeMemberLeftEvent.class, record);
+        requireEventId(payload.eventId(), KafkaTopic.CHALLENGE_MEMBER_LEFT, record);
+        store(payload.eventId(), KafkaTopic.CHALLENGE_MEMBER_LEFT, record, payload.challengeId());
     }
 
     @KafkaListener(

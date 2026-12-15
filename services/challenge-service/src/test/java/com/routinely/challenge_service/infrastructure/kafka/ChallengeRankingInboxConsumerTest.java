@@ -52,6 +52,29 @@ class ChallengeRankingInboxConsumerTest {
         assertThat(captor.getValue().getReceivedAt()).isEqualTo(LocalDateTime.parse("2026-09-23T09:00:00.123456"));
     }
 
+    @Test @DisplayName("탈퇴 이벤트를 랭킹 Inbox에 challenge 집합체로 저장한다")
+    void consumeMemberLeft_stores() {
+        String left = """
+                {"eventId":"left-1","occurredAt":"2026-09-23T00:00:00Z","challengeId":5,"userId":7,
+                 "reason":"LEFT","challengeStatus":"ACTIVE"}""";
+        consumer.consumeMemberLeft(new ConsumerRecord<>("challenge.member.left", 0, 0L, "5", left));
+        var captor = ArgumentCaptor.forClass(ChallengeInbox.class);
+        verify(repository).save(captor.capture());
+        assertThat(captor.getValue().getMessageId()).isEqualTo("left-1");
+        assertThat(captor.getValue().getEventType()).isEqualTo("challenge.member.left");
+        assertThat(captor.getValue().getAggregateId()).isEqualTo(5L);
+    }
+
+    @Test @DisplayName("eventId가 없는 탈퇴 이벤트는 형식 오류로 던진다")
+    void consumeMemberLeft_missingEventId_throwsInvalidMessage() {
+        var record = new ConsumerRecord<>("challenge.member.left", 0, 0L, "5",
+                "{\"challengeId\":5,\"userId\":7,\"challengeStatus\":\"ACTIVE\"}");
+        assertThatThrownBy(() -> consumer.consumeMemberLeft(record))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE));
+        verifyNoInteractions(repository);
+    }
+
     @Test @DisplayName("개인 루틴 완료와 취소는 랭킹 Inbox에 넣지 않는다")
     void consume_personal_ignores() {
         String personal = "{\"eventId\":\"personal\",\"challengeId\":null,\"userId\":7}";

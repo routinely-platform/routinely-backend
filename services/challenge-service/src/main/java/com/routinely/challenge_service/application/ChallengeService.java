@@ -214,6 +214,8 @@ public class ChallengeService {
     public void leaveChallenge(Long challengeId, Long userId) {
         // 시작 전이의 멤버 스냅샷과 겹치지 않도록 챌린지 행을 잠근다.
         Challenge challenge = findChallengeByIdForUpdateOrThrow(challengeId);
+        // 혼자 남은 방장 탈퇴의 end()보다 먼저 읽는다 — 소비자가 보는 것은 "탈퇴 시점의 단계"다.
+        ChallengeLifecycleStatus statusAtLeave = challenge.getStatus();
 
         ChallengeMember member = challengeMemberRepository
                 .findByChallengeIdAndUserIdAndStatus(challengeId, userId, MembershipStatus.ACTIVE)
@@ -234,7 +236,7 @@ public class ChallengeService {
 
         LocalDateTime leftAt = now();
         member.leave(leftAt);
-        saveLeftOutbox(challengeId, userId, "LEFT", toEventOccurredAt(leftAt));
+        saveLeftOutbox(challengeId, userId, "LEFT", statusAtLeave, toEventOccurredAt(leftAt));
     }
 
     // TODO: v2 - joinByInviteCode(String inviteCode, Long userId): 초대 코드로 비공개 챌린지 참여
@@ -268,13 +270,15 @@ public class ChallengeService {
         );
     }
 
-    private void saveLeftOutbox(Long challengeId, Long userId, String reason, String occurredAt) {
+    private void saveLeftOutbox(Long challengeId, Long userId, String reason,
+                                ChallengeLifecycleStatus statusAtLeave, String occurredAt) {
         ChallengeMemberLeftEvent event = new ChallengeMemberLeftEvent(
                 UUID.randomUUID().toString(),
                 occurredAt,
                 challengeId,
                 userId,
-                reason
+                reason,
+                statusAtLeave.name()
         );
         String payload = serializeEvent(event);
         String idempotencyKey = KafkaTopic.CHALLENGE_MEMBER_LEFT + ":" + challengeId + ":" + userId + ":" + occurredAt;
