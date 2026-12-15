@@ -65,25 +65,25 @@ public class ChallengeMemberLeftConsumer {
     )
     public void consume(ConsumerRecord<String, String> record) {
         String message = record.value();
-        ChallengeMemberLeftPayload envelope = readPayload(record);
+        ChallengeMemberLeftPayload payload = readPayload(record);
 
-        if (inboxRepository.existsByMessageId(envelope.eventId())) {
+        if (inboxRepository.existsByMessageId(payload.eventId())) {
             log.info("[Inbox] 중복 수신 무시 - messageId: {}, eventType: {}, challengeId: {}",
-                    envelope.eventId(), KafkaTopics.CHALLENGE_MEMBER_LEFT, envelope.challengeId());
+                    payload.eventId(), KafkaTopics.CHALLENGE_MEMBER_LEFT, payload.challengeId());
             return;
         }
 
         try {
-            inboxRepository.save(RoutineInbox.received(envelope.eventId(), KafkaTopics.CHALLENGE_MEMBER_LEFT,
-                    message, AGGREGATE_TYPE_CHALLENGE, envelope.challengeId(), LocalDateTime.now(clock)));
+            inboxRepository.save(RoutineInbox.received(payload.eventId(), KafkaTopics.CHALLENGE_MEMBER_LEFT,
+                    message, AGGREGATE_TYPE_CHALLENGE, payload.challengeId(), LocalDateTime.now(clock)));
             log.info("[Inbox] 수신 저장 - messageId: {}, eventType: {}, challengeId: {}",
-                    envelope.eventId(), KafkaTopics.CHALLENGE_MEMBER_LEFT, envelope.challengeId());
+                    payload.eventId(), KafkaTopics.CHALLENGE_MEMBER_LEFT, payload.challengeId());
         } catch (DataIntegrityViolationException e) {
-            if (!inboxRepository.existsByMessageId(envelope.eventId())) {
+            if (!inboxRepository.existsByMessageId(payload.eventId())) {
                 throw e;
             }
             log.info("[Inbox] 동시 수신으로 인한 중복 저장 무시 - messageId: {}, eventType: {}",
-                    envelope.eventId(), KafkaTopics.CHALLENGE_MEMBER_LEFT);
+                    payload.eventId(), KafkaTopics.CHALLENGE_MEMBER_LEFT);
         }
     }
 
