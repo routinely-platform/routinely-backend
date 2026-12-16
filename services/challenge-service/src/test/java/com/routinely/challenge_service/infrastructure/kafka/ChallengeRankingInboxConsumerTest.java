@@ -1,6 +1,7 @@
 package com.routinely.challenge_service.infrastructure.kafka;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.routinely.challenge_service.domain.inbox.ChallengeInbox;
 import com.routinely.challenge_service.domain.inbox.ChallengeInboxRepository;
@@ -33,7 +34,9 @@ class ChallengeRankingInboxConsumerTest {
     private static final Clock CLOCK =
             RoutinelyClocks.micros(Clock.fixed(Instant.parse("2026-09-23T00:00:00.123456789Z"), ZoneId.of("Asia/Seoul")));
     private final ChallengeInboxRepository repository = mock(ChallengeInboxRepository.class);
-    private final ChallengeRankingInboxConsumer consumer = new ChallengeRankingInboxConsumer(repository, new ObjectMapper(), CLOCK);
+    // 운영 매퍼(Spring Boot 기본)처럼 모르는 필드를 무시한다 — 기본 ObjectMapper는 모르는 필드를 거절해 트리 검사의 누락을 가린다
+    private final ChallengeRankingInboxConsumer consumer = new ChallengeRankingInboxConsumer(repository,
+            new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false), CLOCK);
     private static final String EVENT = """
             {"eventId":"event-1","occurredAt":"2026-09-23T00:00:00Z","routineId":10,
             "executionId":100,"execDate":"2026-09-20","challengeId":5,"userId":7,"acceptedCount":3,"reachedAt":"2026-09-20T00:00:00Z","revision":42}
@@ -131,6 +134,19 @@ class ChallengeRankingInboxConsumerTest {
         verifyNoInteractions(repository);
     }
 
+    @Test @DisplayName("탈퇴 이벤트의 long 범위를 넘는 userId는 DTO 변환 전에 정수 검사에서 거절한다")
+    void consumeMemberLeft_idOutOfLongRange_rejectedByIdCheck() {
+        var record = new ConsumerRecord<>("challenge.member.left", 0, 0L, "5",
+                "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":9223372036854775808,\"challengeStatus\":\"ACTIVE\"}");
+        // 변환 단계도 같은 오류 코드로 거절하므로, 범위 검사가 빠진 것을 메시지로 구별한다
+        assertThatThrownBy(() -> consumer.consumeMemberLeft(record))
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+                    assertThat(e.getMessage()).contains("정수가 아닙니다");
+                });
+        verifyNoInteractions(repository);
+    }
+
     @Test @DisplayName("탈퇴 이벤트의 eventId 길이는 코드 포인트로 센다 — 이모지 100자는 저장하고 101자는 형식 오류로 던진다")
     void consumeMemberLeft_eventIdLength_countsCodePoints() {
         String hundred = "\uD83D\uDE00".repeat(100);
@@ -145,16 +161,21 @@ class ChallengeRankingInboxConsumerTest {
                 .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
     }
 
-    // jsonb는 문자열 · 키 안의 U+0000 이스케이프와 짝 없는 서로게이트를 거절한다 — 저장 장애 재시도로 보내지 않는다
+    // jsonb는 문자열 · 키 안의 U+0000 이스케이프와 짝 없는 서로게이트, 범위를 넘는 숫자를 거절한다 — 저장 장애 재시도로 보내지 않는다.
+    // 1e1000은 저장되지만 1,001자리로 돌아와 처리 단계에서 다시 읽지 못한다
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {
             "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"reason\":\"LEFT\\u0000\",\"challengeStatus\":\"ACTIVE\"}",
             "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"reason\":\"LEFT\\ud800\",\"challengeStatus\":\"ACTIVE\"}",
             "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"reason\":\"\\udc00LEFT\",\"challengeStatus\":\"ACTIVE\"}",
             "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"\\u0000\":1,\"challengeStatus\":\"ACTIVE\"}",
-            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"extra\":[{\"x\":\"\\u0000\"}],\"challengeStatus\":\"ACTIVE\"}"
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"extra\":[{\"x\":\"\\u0000\"}],\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"extra\":1e1000,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"extra\":1e131072,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"extra\":1e-16384,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"extra\":[1.5],\"challengeStatus\":\"ACTIVE\"}"
     })
-    @DisplayName("jsonb가 거절하는 문자가 있으면 저장을 시도하지 않고 형식 오류로 던진다")
+    @DisplayName("jsonb가 거절하는 문자나 정수가 아닌 숫자가 있으면 저장을 시도하지 않고 형식 오류로 던진다")
     void consumeMemberLeft_jsonbUnsupportedText_throwsInvalidMessage(String message) {
         var record = new ConsumerRecord<>("challenge.member.left", 0, 0L, "5", message);
         assertThatThrownBy(() -> consumer.consumeMemberLeft(record))
@@ -166,6 +187,9 @@ class ChallengeRankingInboxConsumerTest {
     void consume_jsonbUnsupportedText_appliesToAllListeners() {
         assertThatThrownBy(() -> consumer.consumeRoutineExecutionCompleted(
                 completed(EVENT.replace("\"event-1\",", "\"event-1\",\"note\":\"a\\u0000\","))))
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        assertThatThrownBy(() -> consumer.consumeRoutineExecutionCompleted(
+                completed(EVENT.replace("\"event-1\",", "\"event-1\",\"note\":1e1000,"))))
                 .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
         verifyNoInteractions(repository);
 
