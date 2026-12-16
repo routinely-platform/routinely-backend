@@ -215,9 +215,9 @@ public class ChallengeRankingInboxConsumer {
         }
         // 원문은 Inbox payload(jsonb)에 그대로 들어간다 — jsonb가 거절하는 문자는 재시도로 복구되지 않는다
         if (!JsonbText.storable(tree)) {
-            logInvalid("jsonb에 저장할 수 없는 문자가 있어", record);
+            logInvalid("저장할 수 없는 값(NUL · 짝 없는 서로게이트 · 정수가 아닌 숫자)이 있어", record);
             throw new BusinessException(INVALID_EVENT_MESSAGE,
-                    "%s 이벤트 본문에 jsonb에 저장할 수 없는 문자가 있습니다.".formatted(record.topic()));
+                    "%s 이벤트 본문에 저장할 수 없는 값(NUL · 짝 없는 서로게이트 · 정수가 아닌 숫자)이 있습니다.".formatted(record.topic()));
         }
         return tree;
     }

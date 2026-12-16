@@ -32,7 +32,7 @@ import static com.routinely.core.exception.ErrorCode.INVALID_EVENT_MESSAGE;
  *
  * <p>형식 오류({@code INVALID_EVENT_MESSAGE} → {@code challenge.member.left-dlt}, #235)로 던지는 경우:
  * <ul>
- *     <li>본문에 U+0000(NUL)이나 짝 없는 서로게이트가 있다 — Inbox {@code payload}(jsonb)가 거절해 저장 장애용 재시도를 탄다
+ *     <li>본문에 U+0000(NUL) · 짝 없는 서로게이트 · 정수가 아닌 숫자가 있다 — jsonb가 거절하거나 처리 단계에서 다시 읽지 못한다
  *         ({@link JsonbText})</li>
  *     <li>JSON 객체로 읽을 수 없거나 <b>중복 키</b>가 있다(ADR-0014) — 트리는 마지막 값만 남겨
  *         {@code "challengeStatus":"ACTIVE","challengeStatus":"WAITING"}이 WAITING(no-op)으로 바뀐다</li>
@@ -145,8 +145,8 @@ public class ChallengeMemberLeftConsumer {
             throw invalid("본문이 JSON 객체가 아닙니다.");
         }
         if (!JsonbText.storable(tree)) {
-            logInvalid("jsonb에 저장할 수 없는 문자가 있어", record);
-            throw invalid("본문에 jsonb에 저장할 수 없는 문자가 있습니다.");
+            logInvalid("저장할 수 없는 값(NUL · 짝 없는 서로게이트 · 정수가 아닌 숫자)이 있어", record);
+            throw invalid("본문에 저장할 수 없는 값(NUL · 짝 없는 서로게이트 · 정수가 아닌 숫자)이 있습니다.");
         }
         return tree;
     }
