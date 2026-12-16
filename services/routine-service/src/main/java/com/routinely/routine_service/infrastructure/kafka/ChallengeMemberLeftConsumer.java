@@ -32,6 +32,8 @@ import static com.routinely.core.exception.ErrorCode.INVALID_EVENT_MESSAGE;
  *
  * <p>형식 오류({@code INVALID_EVENT_MESSAGE} → {@code challenge.member.left-dlt}, #235)로 던지는 경우:
  * <ul>
+ *     <li>본문에 U+0000(NUL)이나 짝 없는 서로게이트가 있다 — Inbox {@code payload}(jsonb)가 거절해 저장 장애용 재시도를 탄다
+ *         ({@link JsonbText})</li>
  *     <li>JSON 객체로 읽을 수 없거나 <b>중복 키</b>가 있다(ADR-0014) — 트리는 마지막 값만 남겨
  *         {@code "challengeStatus":"ACTIVE","challengeStatus":"WAITING"}이 WAITING(no-op)으로 바뀐다</li>
  *     <li>{@code eventId}가 없다 — Inbox 행을 만들 수 없다</li>
@@ -92,8 +94,9 @@ public class ChallengeMemberLeftConsumer {
 
     private ChallengeMemberLeftPayload readPayload(ConsumerRecord<String, String> record) {
         JsonNode tree = readTree(record);
-        // 멱등성 키다 — 101자 이상은 message_id(VARCHAR(100)) 저장에서 거절돼 저장 장애용 재시도를 탄다
-        if (!isText(tree.get("eventId")) || tree.get("eventId").textValue().length() > MAX_MESSAGE_ID_LENGTH) {
+        // 멱등성 키다 — 101자 이상은 message_id(VARCHAR(100)) 저장에서 거절돼 저장 장애용 재시도를 탄다.
+        // VARCHAR는 문자(코드 포인트) 수로 센다 — String.length()는 이모지 하나를 2로 센다
+        if (!isText(tree.get("eventId")) || codePoints(tree.get("eventId").textValue()) > MAX_MESSAGE_ID_LENGTH) {
             logInvalid("eventId가 없거나 형식이 맞지 않아", record);
             throw invalid("eventId가 없거나 형식이 맞지 않습니다.");
         }
@@ -141,11 +144,19 @@ public class ChallengeMemberLeftConsumer {
             logInvalid("본문이 JSON 객체가 아니어서", record);
             throw invalid("본문이 JSON 객체가 아닙니다.");
         }
+        if (!JsonbText.storable(tree)) {
+            logInvalid("jsonb에 저장할 수 없는 문자가 있어", record);
+            throw invalid("본문에 jsonb에 저장할 수 없는 문자가 있습니다.");
+        }
         return tree;
     }
 
     private static boolean isText(JsonNode node) {
         return node != null && node.isTextual() && !node.textValue().isBlank();
+    }
+
+    private static int codePoints(String text) {
+        return text.codePointCount(0, text.length());
     }
 
     private static boolean isLong(JsonNode node) {

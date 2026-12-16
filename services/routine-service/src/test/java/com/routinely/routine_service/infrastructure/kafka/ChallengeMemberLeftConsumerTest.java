@@ -96,7 +96,9 @@ class ChallengeMemberLeftConsumerTest {
         assertThat(output).contains("offset: 7").doesNotContain("evt-old");
     }
 
-    // 각 입력은 정상 메시지에서 결함 하나만 바꾼 것이다 — 앞선 검사가 빠져도 뒤 검사가 같은 예외로 가려 주지 않게 한다
+    // 각 입력은 정상 메시지에서 결함 하나만 바꾼 것이다 — 앞선 검사가 빠져도 뒤 검사가 같은 예외로 가려 주지 않게 한다.
+    // 예외 하나: 객체 여부 검사는 []·null을 eventId 검사도 거절해 결과로 구별되지 않는다(방어용으로 둔다).
+    // " ACTIVE "는 허용값 검사가 빠지면 Jackson이 ACTIVE로 받는다. NUL · 짝 없는 서로게이트는 jsonb가 거절하는 문자다
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {
             "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"DELETED\"}",
@@ -119,9 +121,14 @@ class ChallengeMemberLeftConsumerTest {
             "{\"eventId\":\"e\",\"occurredAt\":true,\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"}",
             "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"}",
             "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"}{}",
-            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"} trailing"
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"} trailing",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\" ACTIVE \"}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":9223372036854775808,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\\u0000\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\\ud800\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"\\u0000\":1,\"challengeStatus\":\"ACTIVE\"}"
     })
-    @DisplayName("상태값이_틀리거나_eventId가_없거나_id가_정수가_아니거나_필드타입이_틀리거나_JSON객체가_아니거나_뒤에_토큰이_남으면_형식오류로_던진다")
+    @DisplayName("상태값이_틀리거나_eventId가_없거나_id가_정수가_아니거나_필드타입이_틀리거나_JSON객체가_아니거나_뒤에_토큰이_남거나_jsonb가_거절하는_문자가_있으면_형식오류로_던진다")
     void consume_invalid_throwsInvalidMessage(String message) {
         assertThatThrownBy(() -> consumer.consume(record(message)))
                 .isInstanceOfSatisfying(BusinessException.class,
@@ -140,6 +147,20 @@ class ChallengeMemberLeftConsumerTest {
     }
 
     @Test
+    @DisplayName("eventId_길이는_코드포인트로_센다_이모지_100자는_저장하고_101자는_형식오류로_던진다")
+    void consume_eventIdLength_countsCodePoints() {
+        String hundred = "\uD83D\uDE00".repeat(100);
+        consumer.consume(record(MESSAGE.replace("evt-left", hundred)));
+        ArgumentCaptor<RoutineInbox> captor = ArgumentCaptor.forClass(RoutineInbox.class);
+        verify(inboxRepository).save(captor.capture());
+        assertThat(captor.getValue().getMessageId()).isEqualTo(hundred);
+
+        assertThatThrownBy(() -> consumer.consume(record(MESSAGE.replace("evt-left", hundred + "\uD83D\uDE00"))))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE));
+    }
+
+    @Test
     @DisplayName("값이_없는_레코드는_형식오류로_던진다")
     void consume_nullValue_throwsInvalidMessage() {
         assertThatThrownBy(() -> consumer.consume(record(null)))
@@ -151,7 +172,7 @@ class ChallengeMemberLeftConsumerTest {
     @DisplayName("challengeStatus_중복키는_마지막값으로_받지않고_형식오류로_던진다")
     void consume_duplicateStatusKey_throwsInvalidMessage() {
         String duplicated = """
-                {"eventId":"e","challengeId":5,"userId":200,"challengeStatus":"ACTIVE","challengeStatus":"WAITING"}""";
+                {"eventId":"e","occurredAt":"2026-11-20T00:00:00Z","challengeId":5,"userId":200,"reason":"LEFT","challengeStatus":"ACTIVE","challengeStatus":"WAITING"}""";
 
         assertThatThrownBy(() -> consumer.consume(record(duplicated)))
                 .isInstanceOfSatisfying(BusinessException.class,

@@ -82,7 +82,8 @@ class ChallengeRankingInboxConsumerTest {
             "{\"eventId\":\"e\",\"challengeId\":5.9,\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
             "{\"eventId\":\"e\",\"challengeId\":\"5\",\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
             "{\"eventId\":\"e\",\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
-            "{\"eventId\":\"e\",\"challengeId\":5,\"challengeStatus\":\"ACTIVE\"}"
+            "{\"eventId\":\"e\",\"challengeId\":5,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":9223372036854775808,\"challengeStatus\":\"ACTIVE\"}"
     })
     @DisplayName("탈퇴 이벤트의 challengeId · userId가 정수 노드가 아니면 바꿔 받지 않고 형식 오류로 던진다")
     void consumeMemberLeft_nonIntegralId_throwsInvalidMessage(String message) {
@@ -128,6 +129,49 @@ class ChallengeRankingInboxConsumerTest {
         assertThatThrownBy(() -> consumer.consumeRoutineExecutionCompleted(completed(EVENT + " trailing")))
                 .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
         verifyNoInteractions(repository);
+    }
+
+    @Test @DisplayName("탈퇴 이벤트의 eventId 길이는 코드 포인트로 센다 — 이모지 100자는 저장하고 101자는 형식 오류로 던진다")
+    void consumeMemberLeft_eventIdLength_countsCodePoints() {
+        String hundred = "\uD83D\uDE00".repeat(100);
+        String left = "{\"eventId\":\"%s\",\"challengeId\":5,\"userId\":7,\"challengeStatus\":\"ACTIVE\"}";
+        consumer.consumeMemberLeft(new ConsumerRecord<>("challenge.member.left", 0, 0L, "5", left.formatted(hundred)));
+        var captor = ArgumentCaptor.forClass(ChallengeInbox.class);
+        verify(repository).save(captor.capture());
+        assertThat(captor.getValue().getMessageId()).isEqualTo(hundred);
+
+        assertThatThrownBy(() -> consumer.consumeMemberLeft(new ConsumerRecord<>(
+                "challenge.member.left", 0, 0L, "5", left.formatted(hundred + "\uD83D\uDE00"))))
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+    }
+
+    // jsonb는 문자열 · 키 안의 U+0000 이스케이프와 짝 없는 서로게이트를 거절한다 — 저장 장애 재시도로 보내지 않는다
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"reason\":\"LEFT\\u0000\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"reason\":\"LEFT\\ud800\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"reason\":\"\\udc00LEFT\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"\\u0000\":1,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"extra\":[{\"x\":\"\\u0000\"}],\"challengeStatus\":\"ACTIVE\"}"
+    })
+    @DisplayName("jsonb가 거절하는 문자가 있으면 저장을 시도하지 않고 형식 오류로 던진다")
+    void consumeMemberLeft_jsonbUnsupportedText_throwsInvalidMessage(String message) {
+        var record = new ConsumerRecord<>("challenge.member.left", 0, 0L, "5", message);
+        assertThatThrownBy(() -> consumer.consumeMemberLeft(record))
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        verifyNoInteractions(repository);
+    }
+
+    @Test @DisplayName("jsonb 문자 검사는 공통 트리 읽기에 있어 완료 이벤트에도 적용된다 — 짝이 맞는 서로게이트와 다른 제어 문자는 통과한다")
+    void consume_jsonbUnsupportedText_appliesToAllListeners() {
+        assertThatThrownBy(() -> consumer.consumeRoutineExecutionCompleted(
+                completed(EVENT.replace("\"event-1\",", "\"event-1\",\"note\":\"a\\u0000\","))))
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        verifyNoInteractions(repository);
+
+        consumer.consumeRoutineExecutionCompleted(
+                completed(EVENT.replace("\"event-1\",", "\"event-1\",\"note\":\"\\ud83d\\ude00\\u0001\",")));
+        verify(repository).save(any());
     }
 
     @Test @DisplayName("개인 루틴 완료와 취소는 랭킹 Inbox에 넣지 않는다")

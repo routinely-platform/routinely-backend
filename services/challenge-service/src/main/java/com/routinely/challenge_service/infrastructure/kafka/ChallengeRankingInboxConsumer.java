@@ -213,6 +213,12 @@ public class ChallengeRankingInboxConsumer {
             logInvalid("본문이 비어", record);
             throw new BusinessException(INVALID_EVENT_MESSAGE, "%s 이벤트 본문이 비어 있습니다.".formatted(record.topic()));
         }
+        // 원문은 Inbox payload(jsonb)에 그대로 들어간다 — jsonb가 거절하는 문자는 재시도로 복구되지 않는다
+        if (!JsonbText.storable(tree)) {
+            logInvalid("jsonb에 저장할 수 없는 문자가 있어", record);
+            throw new BusinessException(INVALID_EVENT_MESSAGE,
+                    "%s 이벤트 본문에 jsonb에 저장할 수 없는 문자가 있습니다.".formatted(record.topic()));
+        }
         return tree;
     }
 
@@ -227,10 +233,16 @@ public class ChallengeRankingInboxConsumer {
         }
     }
 
-    /** 공백 아닌 문자열이고 {@code challenge_inbox.message_id}({@code VARCHAR(100)})에 들어가는 길이. */
+    /**
+     * 공백 아닌 문자열이고 {@code challenge_inbox.message_id}({@code VARCHAR(100)})에 들어가는 길이.
+     * VARCHAR는 문자(코드 포인트) 수로 센다 — {@code String.length()}는 이모지 하나를 2로 센다.
+     */
     private static boolean isMessageId(JsonNode node) {
-        return node != null && node.isTextual() && !node.textValue().isBlank()
-                && node.textValue().length() <= MAX_MESSAGE_ID_LENGTH;
+        if (node == null || !node.isTextual() || node.textValue().isBlank()) {
+            return false;
+        }
+        String text = node.textValue();
+        return text.codePointCount(0, text.length()) <= MAX_MESSAGE_ID_LENGTH;
     }
 
     private static boolean isLong(JsonNode node) {
