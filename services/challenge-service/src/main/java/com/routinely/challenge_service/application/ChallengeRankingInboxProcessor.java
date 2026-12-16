@@ -3,6 +3,7 @@ package com.routinely.challenge_service.application;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.routinely.challenge_service.application.event.ChallengeMemberJoinedEvent;
+import com.routinely.challenge_service.application.event.ChallengeMemberLeftEvent;
 import com.routinely.challenge_service.application.routine.RoutineExecutionCompletedPayload;
 import com.routinely.challenge_service.domain.inbox.ChallengeInbox;
 import com.routinely.challenge_service.domain.inbox.ChallengeInboxRepository;
@@ -72,10 +73,12 @@ public class ChallengeRankingInboxProcessor {
 
         switch (inbox.getEventType()) {
             case KafkaTopic.CHALLENGE_MEMBER_JOINED -> processMemberJoined(inbox.getPayload());
+            case KafkaTopic.CHALLENGE_MEMBER_LEFT -> processMemberLeft(inbox.getPayload());
             case KafkaTopic.ROUTINE_EXECUTION_COMPLETED, KafkaTopic.ROUTINE_EXECUTION_CANCELLED ->
                     processExecutionSnapshot(inbox.getEventType(), inbox.getPayload());
-            default -> log.warn("[Inbox] 처리 대상이 아닌 eventType - id: {}, eventType: {}",
-                    inboxId, inbox.getEventType());
+            // 구독한 토픽만 Inbox에 들어온다. 모르는 eventType은 배선 오류라 PROCESSED로 삼키지 않고 실패로 남긴다(#158).
+            default -> throw new BusinessException(INTERNAL_SERVER_ERROR,
+                    "처리 대상이 아닌 eventType입니다. id=%d, eventType=%s".formatted(inboxId, inbox.getEventType()));
         }
 
         inbox.markProcessed(LocalDateTime.now(clock));
@@ -88,8 +91,11 @@ public class ChallengeRankingInboxProcessor {
     }
 
     /**
-     * 멤버 참여 — 0회 랭킹 행을 생성한다. 완료 이벤트가 먼저 처리돼 이미 집계 행이 있으면
-     * 점수를 0으로 되돌리지 않도록 건드리지 않는다.
+     * 멤버 참여 — 0회 랭킹 행을 생성한다. 이미 집계 행이 있으면(완료 이벤트가 먼저 처리됐거나 재참여) 점수를 0으로
+     * 되돌리지 않고, 멤버가 지금 {@code ACTIVE}면 <b>기존 점수로 ZSET에 다시 넣는다</b>(#158 재참여 복원).
+     *
+     * <p>순서와 무관하게 수렴한다 — 멤버 행을 잠그고 DB의 현재 상태로 판단하므로, 재참여 {@code joined}가 앞선
+     * {@code left}보다 먼저 처리돼도 {@code left}가 ZREM을 건너뛰어 결과가 같다.
      */
     private void processMemberJoined(String payloadJson) {
         ChallengeMemberJoinedEvent event = deserialize(payloadJson, ChallengeMemberJoinedEvent.class,
@@ -97,7 +103,12 @@ public class ChallengeRankingInboxProcessor {
 
         var member = memberRepository.findLockedByChallengeIdAndUserId(event.challengeId(), event.userId())
                 .orElseThrow(() -> new BusinessException(INTERNAL_SERVER_ERROR, "랭킹 멤버를 찾을 수 없습니다."));
-        if (summaryRepository.findByChallengeIdAndUserId(event.challengeId(), event.userId()).isPresent()) {
+        var existing = summaryRepository.findByChallengeIdAndUserId(event.challengeId(), event.userId());
+        if (existing.isPresent()) {
+            if (member.getStatus() == MembershipStatus.ACTIVE) {
+                rankingRedisRepository.updateScore(event.challengeId(), event.userId(),
+                        existing.get().getAcceptedCount());
+            }
             return;
         }
 
@@ -105,6 +116,24 @@ public class ChallengeRankingInboxProcessor {
         summaryRepository.save(summary);
         if (member.getStatus() == MembershipStatus.ACTIVE) {
             rankingRedisRepository.updateScore(event.challengeId(), event.userId(), 0);
+        }
+    }
+
+    /**
+     * 멤버 탈퇴 — ZSET에서 뺀다(ZREM). summary 행은 재참여 복원을 위해 남긴다.
+     *
+     * <p>멤버 버전 없이 순서 역전을 흡수한다(#158 결정 2) — 멤버 행을 잠그고 <b>지금도 {@code ACTIVE}가 아닐 때만</b>
+     * 뺀다. 재참여가 먼저 커밋된 뒤 옛 {@code left}가 늦게 처리되면 멤버는 {@code ACTIVE}라 건너뛴다.
+     * ZREM은 없는 멤버에도 성공하므로 중복 처리에도 멱등하다.
+     */
+    private void processMemberLeft(String payloadJson) {
+        ChallengeMemberLeftEvent event = deserialize(payloadJson, ChallengeMemberLeftEvent.class,
+                KafkaTopic.CHALLENGE_MEMBER_LEFT);
+
+        var member = memberRepository.findLockedByChallengeIdAndUserId(event.challengeId(), event.userId())
+                .orElseThrow(() -> new BusinessException(INTERNAL_SERVER_ERROR, "랭킹 멤버를 찾을 수 없습니다."));
+        if (member.getStatus() != MembershipStatus.ACTIVE) {
+            rankingRedisRepository.remove(event.challengeId(), event.userId());
         }
     }
 

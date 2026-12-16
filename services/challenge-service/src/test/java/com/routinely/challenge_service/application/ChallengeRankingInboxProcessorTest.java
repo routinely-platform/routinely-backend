@@ -99,23 +99,178 @@ class ChallengeRankingInboxProcessorTest {
     }
 
     @Test
-    @DisplayName("member.joined 처리 시 집계 행이 이미 있으면 점수를 0으로 되돌리지 않는다")
-    void processMemberJoined_whenSummaryExists_doesNotResetScore() {
-        String payload = """
-                {"eventId":"evt-1","occurredAt":"2026-06-30T00:00:00Z","challengeId":7,
-                 "challengeName":"5km 러닝","userId":42,"role":"MEMBER"}""";
-        ChallengeInbox inbox = receivedInbox(KafkaTopic.CHALLENGE_MEMBER_JOINED, payload);
+    @DisplayName("member.joined 처리 시 집계 행이 이미 있으면 0으로 되돌리지 않고 기존 점수로 ZSET에 넣는다 — 재참여 복원")
+    void processMemberJoined_whenSummaryExists_restoresExistingScore() {
+        ChallengeInbox inbox = receivedInbox(KafkaTopic.CHALLENGE_MEMBER_JOINED, joinedPayload("evt-1"));
+        when(inboxRepository.findById(1L)).thenReturn(Optional.of(inbox));
+        var summary = ChallengeMemberSummary.create(CHALLENGE_ID, USER_ID);
+        summary.applyAcceptedCount(5, 3, LocalDateTime.of(2026, 6, 29, 0, 0));
+        when(summaryRepository.findByChallengeIdAndUserId(CHALLENGE_ID, USER_ID)).thenReturn(Optional.of(summary));
+
+        processor.processInbox(1L);
+
+        verify(summaryRepository, never()).save(org.mockito.ArgumentMatchers.any());
+        verify(rankingRedisRepository).updateScore(CHALLENGE_ID, USER_ID, 5.0);
+        assertThat(summary.getAcceptedCount()).isEqualTo(5);
+        assertThat(inbox.getStatus()).isEqualTo(InboxStatus.PROCESSED);
+    }
+
+    @Test
+    @DisplayName("이미 탈퇴한 멤버의 늦은 member.joined는 집계 행이 있어도 ZSET에 넣지 않는다")
+    void processMemberJoined_whenMemberAlreadyLeft_doesNotRestore() {
+        when(member.getStatus()).thenReturn(com.routinely.challenge_service.domain.member.MembershipStatus.LEFT);
+        ChallengeInbox inbox = receivedInbox(KafkaTopic.CHALLENGE_MEMBER_JOINED, joinedPayload("evt-1"));
         when(inboxRepository.findById(1L)).thenReturn(Optional.of(inbox));
         when(summaryRepository.findByChallengeIdAndUserId(CHALLENGE_ID, USER_ID))
                 .thenReturn(Optional.of(ChallengeMemberSummary.create(CHALLENGE_ID, USER_ID)));
 
         processor.processInbox(1L);
 
+        org.mockito.Mockito.verifyNoInteractions(rankingRedisRepository);
+        assertThat(inbox.getStatus()).isEqualTo(InboxStatus.PROCESSED);
+    }
+
+    @Test
+    @DisplayName("member.left 처리 시 탈퇴한 멤버를 ZSET에서 빼고 summary 행은 지우지 않는다")
+    void processMemberLeft_whenMemberLeft_removesFromZsetAndKeepsSummary() {
+        when(member.getStatus()).thenReturn(com.routinely.challenge_service.domain.member.MembershipStatus.LEFT);
+        ChallengeInbox inbox = receivedInbox(KafkaTopic.CHALLENGE_MEMBER_LEFT, leftPayload("evt-left", "ACTIVE"));
+        when(inboxRepository.findById(1L)).thenReturn(Optional.of(inbox));
+
+        processor.processInbox(1L);
+
+        verify(memberRepository).findLockedByChallengeIdAndUserId(CHALLENGE_ID, USER_ID);
+        verify(rankingRedisRepository).remove(CHALLENGE_ID, USER_ID);
+        verify(summaryRepository, never()).delete(org.mockito.ArgumentMatchers.any());
         verify(summaryRepository, never()).save(org.mockito.ArgumentMatchers.any());
-        verify(rankingRedisRepository, never())
-                .updateScore(org.mockito.ArgumentMatchers.anyLong(),
-                        org.mockito.ArgumentMatchers.anyLong(),
-                        org.mockito.ArgumentMatchers.anyDouble());
+        assertThat(inbox.getStatus()).isEqualTo(InboxStatus.PROCESSED);
+    }
+
+    @Test
+    @DisplayName("member.left가 재참여보다 늦게 처리돼도 멤버가 지금 ACTIVE면 ZSET에서 빼지 않는다")
+    void processMemberLeft_whenProcessedAfterRejoin_keepsZsetEntry() {
+        // 재참여가 이미 커밋돼 멤버 행은 ACTIVE다(setUp 기본값).
+        ChallengeInbox inbox = receivedInbox(KafkaTopic.CHALLENGE_MEMBER_LEFT, leftPayload("evt-left", "WAITING"));
+        when(inboxRepository.findById(1L)).thenReturn(Optional.of(inbox));
+
+        processor.processInbox(1L);
+
+        org.mockito.Mockito.verifyNoInteractions(rankingRedisRepository);
+        assertThat(inbox.getStatus()).isEqualTo(InboxStatus.PROCESSED);
+    }
+
+    @Test
+    @DisplayName("member.left의 멤버 행이 없으면 예외를 던져 재시도 대상으로 남긴다")
+    void processMemberLeft_whenMemberMissing_throws() {
+        when(memberRepository.findLockedByChallengeIdAndUserId(CHALLENGE_ID, USER_ID)).thenReturn(Optional.empty());
+        ChallengeInbox inbox = receivedInbox(KafkaTopic.CHALLENGE_MEMBER_LEFT, leftPayload("evt-left", "ACTIVE"));
+        when(inboxRepository.findById(1L)).thenReturn(Optional.of(inbox));
+
+        assertThatThrownBy(() -> processor.processInbox(1L)).isInstanceOf(BusinessException.class);
+        org.mockito.Mockito.verifyNoInteractions(rankingRedisRepository);
+        assertThat(inbox.getStatus()).isEqualTo(InboxStatus.RECEIVED);
+    }
+
+    @Test
+    @DisplayName("참여 → 완료 → 탈퇴 → 재참여 순서로 처리하면 ZSET 점수가 탈퇴 전 값으로 돌아온다")
+    void joinCompleteLeaveRejoin_restoresScore() {
+        var saved = new java.util.concurrent.atomic.AtomicReference<ChallengeMemberSummary>();
+        when(summaryRepository.findByChallengeIdAndUserId(CHALLENGE_ID, USER_ID))
+                .thenAnswer(invocation -> Optional.ofNullable(saved.get()));
+        when(summaryRepository.save(org.mockito.ArgumentMatchers.any(ChallengeMemberSummary.class)))
+                .thenAnswer(invocation -> {
+                    saved.set(invocation.getArgument(0));
+                    return invocation.getArgument(0);
+                });
+        var active = com.routinely.challenge_service.domain.member.MembershipStatus.ACTIVE;
+        var left = com.routinely.challenge_service.domain.member.MembershipStatus.LEFT;
+
+        process(KafkaTopic.CHALLENGE_MEMBER_JOINED, joinedPayload("evt-join"), active);
+        process(KafkaTopic.ROUTINE_EXECUTION_COMPLETED, """
+                {"eventId":"evt-done","occurredAt":"2026-06-30T00:00:00Z","challengeId":7,"userId":42,
+                 "acceptedCount":3,"reachedAt":"2026-06-29T00:00:00Z","revision":3}""", active);
+        process(KafkaTopic.CHALLENGE_MEMBER_LEFT, leftPayload("evt-left", "WAITING"), left);
+        process(KafkaTopic.CHALLENGE_MEMBER_JOINED, joinedPayload("evt-rejoin"), active);
+
+        var inOrder = org.mockito.Mockito.inOrder(rankingRedisRepository);
+        inOrder.verify(rankingRedisRepository).updateScore(CHALLENGE_ID, USER_ID, 0.0);
+        inOrder.verify(rankingRedisRepository).updateScore(CHALLENGE_ID, USER_ID, 3.0);
+        inOrder.verify(rankingRedisRepository).remove(CHALLENGE_ID, USER_ID);
+        inOrder.verify(rankingRedisRepository).updateScore(CHALLENGE_ID, USER_ID, 3.0);
+        assertThat(saved.get().getAcceptedCount()).isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("첫 member.joined가 탈퇴 뒤에 처리되면 summary만 만들고, 이어진 탈퇴 · 재참여 처리 뒤 ZSET은 0점으로 수렴한다")
+    void lateFirstJoined_afterLeave_thenRejoin_convergesToZero() {
+        var saved = summaryKeptInMemory();
+        var active = com.routinely.challenge_service.domain.member.MembershipStatus.ACTIVE;
+        var left = com.routinely.challenge_service.domain.member.MembershipStatus.LEFT;
+
+        // 참여 → 탈퇴가 커밋된 뒤에야 첫 joined가 처리된다 — summary가 아직 없다
+        process(KafkaTopic.CHALLENGE_MEMBER_JOINED, joinedPayload("evt-join"), left);
+        assertThat(saved.get()).isNotNull();
+        org.mockito.Mockito.verifyNoInteractions(rankingRedisRepository);
+
+        process(KafkaTopic.CHALLENGE_MEMBER_LEFT, leftPayload("evt-left", "WAITING"), left);
+        process(KafkaTopic.CHALLENGE_MEMBER_JOINED, joinedPayload("evt-rejoin"), active);
+
+        var inOrder = org.mockito.Mockito.inOrder(rankingRedisRepository);
+        inOrder.verify(rankingRedisRepository).remove(CHALLENGE_ID, USER_ID);
+        inOrder.verify(rankingRedisRepository).updateScore(CHALLENGE_ID, USER_ID, 0.0);
+        inOrder.verifyNoMoreInteractions();
+        verify(summaryRepository, org.mockito.Mockito.times(1))
+                .save(org.mockito.ArgumentMatchers.any(ChallengeMemberSummary.class));
+    }
+
+    @Test
+    @DisplayName("재참여가 커밋된 뒤 완료 이벤트가 두 member.joined와 탈퇴보다 먼저 처리돼도 ZSET은 완료 점수로 수렴한다")
+    void completedFirst_afterRejoinCommitted_thenBothJoinedAndLeft_convergesToCompletedScore() {
+        var saved = summaryKeptInMemory();
+        var active = com.routinely.challenge_service.domain.member.MembershipStatus.ACTIVE;
+
+        // 참여 → 탈퇴 → 재참여가 모두 커밋된 상태(ACTIVE)에서 이벤트가 뒤섞여 처리된다
+        process(KafkaTopic.ROUTINE_EXECUTION_COMPLETED, """
+                {"eventId":"evt-done","occurredAt":"2026-06-30T00:00:00Z","challengeId":7,"userId":42,
+                 "acceptedCount":3,"reachedAt":"2026-06-29T00:00:00Z","revision":3}""", active);
+        process(KafkaTopic.CHALLENGE_MEMBER_JOINED, joinedPayload("evt-join"), active);
+        process(KafkaTopic.CHALLENGE_MEMBER_LEFT, leftPayload("evt-left", "WAITING"), active);
+        process(KafkaTopic.CHALLENGE_MEMBER_JOINED, joinedPayload("evt-rejoin"), active);
+
+        verify(rankingRedisRepository, never()).remove(CHALLENGE_ID, USER_ID);
+        verify(rankingRedisRepository, never()).updateScore(CHALLENGE_ID, USER_ID, 0.0);
+        verify(rankingRedisRepository, org.mockito.Mockito.times(3)).updateScore(CHALLENGE_ID, USER_ID, 3.0);
+        assertThat(saved.get().getAcceptedCount()).isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("처리 대상이 아닌 eventType은 PROCESSED로 넘기지 않고 예외를 던져 실패로 남긴다")
+    void processInbox_unknownEventType_throws() {
+        ChallengeInbox inbox = receivedInbox("challenge.unknown", "{}");
+        when(inboxRepository.findById(1L)).thenReturn(Optional.of(inbox));
+
+        assertThatThrownBy(() -> processor.processInbox(1L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("challenge.unknown");
+        assertThat(inbox.getStatus()).isEqualTo(InboxStatus.RECEIVED);
+    }
+
+    @Test
+    @DisplayName("탈퇴 멤버의 늦은 완료 이벤트는 집계만 갱신하고 ZSET에 다시 넣지 않는다")
+    void processExecutionCompleted_leftMember_updatesOnlySummary() {
+        when(member.getStatus()).thenReturn(com.routinely.challenge_service.domain.member.MembershipStatus.LEFT);
+        ChallengeInbox inbox = receivedInbox(KafkaTopic.ROUTINE_EXECUTION_COMPLETED, """
+                {"eventId":"evt-late","occurredAt":"2026-06-30T00:00:00Z","challengeId":7,"userId":42,
+                 "acceptedCount":4,"reachedAt":"2026-06-29T00:00:00Z","revision":4}""");
+        when(inboxRepository.findById(1L)).thenReturn(Optional.of(inbox));
+        when(summaryRepository.findByChallengeIdAndUserId(CHALLENGE_ID, USER_ID)).thenReturn(Optional.empty());
+
+        processor.processInbox(1L);
+
+        var captor = ArgumentCaptor.forClass(ChallengeMemberSummary.class);
+        verify(summaryRepository).save(captor.capture());
+        assertThat(captor.getValue().getAcceptedCount()).isEqualTo(4);
+        org.mockito.Mockito.verifyNoInteractions(rankingRedisRepository);
         assertThat(inbox.getStatus()).isEqualTo(InboxStatus.PROCESSED);
     }
 
@@ -273,6 +428,40 @@ class ChallengeRankingInboxProcessorTest {
         assertThatThrownBy(() -> processor.processInbox(1L))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining(KafkaTopic.ROUTINE_EXECUTION_CANCELLED);
+    }
+
+    private void process(String eventType, String payload,
+                         com.routinely.challenge_service.domain.member.MembershipStatus memberStatus) {
+        when(member.getStatus()).thenReturn(memberStatus);
+        ChallengeInbox inbox = receivedInbox(eventType, payload);
+        when(inboxRepository.findById(1L)).thenReturn(Optional.of(inbox));
+        processor.processInbox(1L);
+        assertThat(inbox.getStatus()).isEqualTo(InboxStatus.PROCESSED);
+    }
+
+    /** summary 저장소를 메모리 한 칸으로 흉내 낸다 — 저장한 행이 다음 조회에 보인다. */
+    private java.util.concurrent.atomic.AtomicReference<ChallengeMemberSummary> summaryKeptInMemory() {
+        var saved = new java.util.concurrent.atomic.AtomicReference<ChallengeMemberSummary>();
+        when(summaryRepository.findByChallengeIdAndUserId(CHALLENGE_ID, USER_ID))
+                .thenAnswer(invocation -> Optional.ofNullable(saved.get()));
+        when(summaryRepository.save(org.mockito.ArgumentMatchers.any(ChallengeMemberSummary.class)))
+                .thenAnswer(invocation -> {
+                    saved.set(invocation.getArgument(0));
+                    return invocation.getArgument(0);
+                });
+        return saved;
+    }
+
+    private static String joinedPayload(String eventId) {
+        return """
+                {"eventId":"%s","occurredAt":"2026-06-30T00:00:00Z","challengeId":7,
+                 "challengeName":"5km 러닝","userId":42,"role":"MEMBER"}""".formatted(eventId);
+    }
+
+    private static String leftPayload(String eventId, String challengeStatus) {
+        return """
+                {"eventId":"%s","occurredAt":"2026-06-30T00:00:00Z","challengeId":7,"userId":42,
+                 "reason":"LEFT","challengeStatus":"%s"}""".formatted(eventId, challengeStatus);
     }
 
     private ChallengeInbox receivedInbox(String eventType, String payload) {

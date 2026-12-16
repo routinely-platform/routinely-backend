@@ -46,7 +46,8 @@ graph LR
   C -- "challenge.ended ⬜" --> H
   C -- "challenge.member.joined 🟡" --> C
   C -- "challenge.member.joined ⬜🆕" --> R
-  C -- "challenge.member.left ⬜🆕" --> R
+  C -- "challenge.member.left(challengeStatus) ✅ #158" --> R
+  C -- "challenge.member.left ✅ #158" --> C
   C -- "challenge.member.left ⬜" --> H
   C -- "challenge.member.left ⬜🆕" --> N
   R -- "routine.execution.completed ✅" --> C
@@ -54,8 +55,8 @@ graph LR
   R -- "routine.notification.scheduled 🟡" --> N
   H -- "chat.message.created ⬜" --> H
 
-  R -. "수신 실패 격리 ✅ #235<br/>challenge.started-dlt" .-> DLT
-  C -. "수신 실패 격리 ✅ #235<br/>member.joined · execution.completed · cancelled -dlt" .-> DLT
+  R -. "수신 실패 격리 ✅ #235 · #158<br/>challenge.started · member.left -dlt" .-> DLT
+  C -. "수신 실패 격리 ✅ #235 · #158<br/>member.joined · member.left · execution.completed · cancelled -dlt" .-> DLT
 
   C -. "gRPC ListCategories ✅" .-> R
   R -. "gRPC CheckMembership 🟡" .-> C
@@ -84,14 +85,14 @@ graph LR
 | `challenge.started` | Challenge | Routine · Notification · Chat | `challengeId` | 🟡 Routine ✅ — 멤버별 루틴 생성(#157) · Notification · Chat ⬜. 페이로드에 루틴 정의 · `members` · `leaderUserId`(#167) |
 | `challenge.ended` | Challenge | Notification · Chat | `challengeId` | ⬜ **미발행** — 코드는 전이만 한다 · 페이로드에 `members` 추가 🆕 |
 | `challenge.member.joined` | Challenge | **Challenge**(랭킹) · 🔵 v2: Routine · Chat (#118) | `challengeId` | 🟡 부분 |
-| `challenge.member.left` | Challenge | Chat · **Routine** 🆕 · **Challenge**(랭킹 제외) 🆕 · **Notification**(방장 승계) 🆕 | `challengeId` | 🟡 부분 |
+| `challenge.member.left` | Challenge | Chat · **Routine** · **Challenge**(랭킹 제외) · **Notification**(방장 승계) 🆕 | `challengeId` | 🟡 Routine ✅ — 챌린지 루틴 비활성화 · 랭킹 ✅ — ZREM(#158) · Chat · Notification ⬜. 페이로드에 `challengeStatus`(탈퇴 시점 상태, #158) |
 | ~~`challenge.deleted`~~ | ~~Challenge~~ | ~~Routine~~ | — | ⛔ **철회** (ADR-0042 개정 · ADR-0044) |
 | `routine.execution.completed` | Routine | Challenge | `userId` | ✅ |
 | **`routine.execution.cancelled`** | Routine | Challenge | `userId` | ✅ |
-| `routine.notification.scheduled` | Routine | Notification | `userId` | 🟡 발행 구현 · #157/#158 추가 배선 예정 |
+| `routine.notification.scheduled` | Routine | Notification | `userId` | 🟡 발행 구현 — 챌린지 루틴 생성(#157) · 탈퇴 비활성화 `active=false`(#158)까지 배선 · Notification 소비 ⬜ |
 | `chat.message.created` | Chat | Chat (전 인스턴스 — **인스턴스마다 다른 그룹**) | `roomId` | ⬜ |
-| `challenge.started-dlt` | Routine (에러 핸들러 직접 발행) | 없음 — 수동 재투입 | 원래 키 | ✅ #235 |
-| `challenge.member.joined-dlt` · `routine.execution.completed-dlt` · `routine.execution.cancelled-dlt` | Challenge (에러 핸들러 직접 발행) | 없음 — 수동 재투입 | 원래 키 | ✅ #235 |
+| `challenge.started-dlt` · `challenge.member.left-dlt` | Routine (에러 핸들러 직접 발행) | 없음 — 수동 재투입 | 원래 키 | ✅ #235 · #158 |
+| `challenge.member.joined-dlt` · `challenge.member.left-dlt` · `routine.execution.completed-dlt` · `routine.execution.cancelled-dlt` | Challenge (에러 핸들러 직접 발행) | 없음 — 수동 재투입 | 원래 키 | ✅ #235 · #158 |
 
 > **모든 발행은 Outbox를 거친다**(ADR-0012). 소비는 Inbox에 적재 후 스케줄러가 처리한다(ADR-0014).
 > **수신 실패 — `{토픽}-dlt`**: Inbox에 저장하지 못한 메시지는 백오프 재시도 뒤 원래 토픽 이름에 `-dlt`를 붙인 토픽으로 격리한다.
@@ -114,7 +115,9 @@ completed/cancelled는 같은 스냅샷 계약이며 개인 이벤트는 랭킹 
 | 🔧 #167 | `challenge.started` **페이로드** | 루틴 정의 5개(`routineTitle` · `categoryCode` · `scheduleType` · `daysOfWeek` · `targetCount`) + `members[{userId, joinedAt}]`(시작 시점 `ACTIVE`) + `leaderUserId` — 소비자가 추가 RPC 없이 루틴·채팅방을 만든다 |
 | ⛔ | ~~`challenge.deleted`~~ | **2026-09-13 철회.** 정리할 챌린지 템플릿이 ADR-0044로 사라졌고, `WAITING` 챌린지는 다른 서비스에 남기는 것이 없다 |
 | 🔧 | `challenge.member.left` **페이로드** | `newLeaderUserId` 추가 — 승계당한 사람이 자기가 방장이 된 걸 알 방법이 없었다 |
-| 🔧 | `challenge.member.left` **구독자** | **Routine 추가**(챌린지 루틴 비활성화) · **Challenge 추가**(랭킹 제외 + ZSET `ZREM`) |
+| ✅ #158 | `challenge.member.left` **구독자** | **Routine 추가**(챌린지 루틴 비활성화 + `active=false` 알림 예약) · **Challenge 추가**(랭킹 제외 + ZSET `ZREM`, summary 유지). 랭킹은 멤버 잠금 + 현재 상태로 joined/left 순서 역전을 흡수한다 — 멤버 버전은 v2(#118) |
+| ✅ #158 | `challenge.member.left` **페이로드** | **`challengeStatus` 추가** — 락 직후 · 탈퇴 처리 전 상태. routine-service가 "시작 전 탈퇴인가"를 판정한다: `WAITING`이면 루틴이 있어도 no-op(재참여 멤버십의 루틴), 그 밖에 루틴이 없으면 `challenge.started` 미처리로 보고 재시도 |
+| ✅ #158 | `challenge.member.joined` **랭킹 처리** | summary가 있으면 0으로 되돌리지 않고 **기존 점수로 ZSET 복원**(재참여) |
 | 🔧 | `challenge.member.joined` **구독자** | **Routine 추가**(v2 — `ACTIVE` 재참여 시 루틴 인스턴스 복원) |
 | 🔧 | `challenge.member.joined` **구독자** | **Notification 제거** — 참여 알림은 없다(`policies.md` §8). **Chat은 v2로** — MVP에서는 방이 생기기 전에만 참여가 일어난다 (2026-09-13) |
 | 🔧 | `challenge.member.left` **구독자** | **Notification 추가** — `newLeaderUserId`가 있으면 새 방장에게 `CHALLENGE_EVENT` (2026-09-13) |
@@ -236,13 +239,44 @@ sequenceDiagram
     Note over C: summary → members → challenges 삭제<br/>다른 서비스에 알리지 않는다
   else 다른 활성 멤버 있음
     Note over C: 지목자 또는 joinedAt 첫 멤버로 승계
-    C-->>R: challenge.member.left (newLeaderUserId) ⬜🆕
-    Note over R: 챌린지 루틴 is_active = false
+    C-->>R: challenge.member.left (challengeStatus ✅ · newLeaderUserId 🆕)
+    Note over R: ACTIVE·ENDED면 챌린지 루틴 is_active = false ✅ #158<br/>WAITING이면 건드리지 않는다(루틴이 아직 없다)
     C-->>H: challenge.member.left ⬜
     Note over H: 방 퇴장 + OWNER 승계
-    C->>Rd: ZREM (랭킹 제외) ⬜🆕
+    C-->>C: challenge.member.left → 랭킹 Inbox ✅ #158
+    C->>Rd: 멤버 잠금 · ACTIVE 아니면 ZREM
   else ACTIVE + 방장 혼자
-    Note over C: challenge.end() → ENDED
+    Note over C: challenge.end() → ENDED<br/>left에는 변경 전 ACTIVE를 싣는다
+    C-->>R: challenge.member.left (challengeStatus=ACTIVE) ✅ #158
+  end
+```
+
+### 4-3. 탈퇴 소비 — 상태 × 루틴 유무 (#158)
+
+```mermaid
+sequenceDiagram
+  participant C as challenge-service
+  participant K as Kafka
+  participant R as routine-service
+  participant Rd as Redis ZSET
+
+  C->>C: 챌린지 행 잠금 → status 읽기(변경 전) → member.leave → Outbox
+  C-->>K: challenge.member.left {challengeStatus}
+  K-->>R: 리스너 — challengeStatus 없음/모름이면 -dlt
+  R->>R: Inbox → 루틴 잠금 조회(challengeId, userId)
+  alt WAITING
+    Note over R: no-op — 루틴이 있어도 재참여 멤버십의 것
+  else ACTIVE · ENDED + 루틴 있음
+    Note over R: deactivate() + notification.scheduled(active=false)
+  else ACTIVE · ENDED + 루틴 없음
+    Note over R: 예외 → 재시도(started 대기) → 한도 초과 FAILED
+  end
+  K-->>C: 랭킹 Inbox
+  C->>C: 멤버 잠금 → 지금 ACTIVE인가
+  alt 아니다
+    C->>Rd: ZREM (summary 유지)
+  else ACTIVE (재참여가 먼저 커밋됨)
+    Note over C: 건너뛴다 — 재참여 joined가 summary 점수로 ZADD
   end
 ```
 

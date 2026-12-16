@@ -57,6 +57,9 @@ class ChallengeRankingPersistenceTest {
                 .extracting(ChallengeMemberSummary::getUserId).containsExactly(2L, 1L, 4L);
         assertThat(summaries.countActiveWithHigherScore(challenge.getId(), 150)).isZero();
         assertThat(summaries.countActiveWithHigherScore(challenge.getId(), 149)).isEqualTo(3);
+        // Redis 장애 시 랭킹 인원수 — 탈퇴 멤버(3번)는 빠진다(#158)
+        assertThat(members.countByChallengeIdAndStatus(challenge.getId(),
+                com.routinely.challenge_service.domain.member.MembershipStatus.ACTIVE)).isEqualTo(3);
     }
 
     @Test @DisplayName("방장의 0회 시드 행이 있으면 첫 인증 전에도 DB 랭킹과 활성 인원에 방장이 포함된다")

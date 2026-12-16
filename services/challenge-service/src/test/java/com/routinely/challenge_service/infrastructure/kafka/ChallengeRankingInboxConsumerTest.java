@@ -1,6 +1,7 @@
 package com.routinely.challenge_service.infrastructure.kafka;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.routinely.challenge_service.domain.inbox.ChallengeInbox;
 import com.routinely.challenge_service.domain.inbox.ChallengeInboxRepository;
@@ -33,7 +34,9 @@ class ChallengeRankingInboxConsumerTest {
     private static final Clock CLOCK =
             RoutinelyClocks.micros(Clock.fixed(Instant.parse("2026-09-23T00:00:00.123456789Z"), ZoneId.of("Asia/Seoul")));
     private final ChallengeInboxRepository repository = mock(ChallengeInboxRepository.class);
-    private final ChallengeRankingInboxConsumer consumer = new ChallengeRankingInboxConsumer(repository, new ObjectMapper(), CLOCK);
+    // 운영 매퍼(Spring Boot 기본)처럼 모르는 필드를 무시한다 — 기본 ObjectMapper는 모르는 필드를 거절해 트리 검사의 누락을 가린다
+    private final ChallengeRankingInboxConsumer consumer = new ChallengeRankingInboxConsumer(repository,
+            new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false), CLOCK);
     private static final String EVENT = """
             {"eventId":"event-1","occurredAt":"2026-09-23T00:00:00Z","routineId":10,
             "executionId":100,"execDate":"2026-09-20","challengeId":5,"userId":7,"acceptedCount":3,"reachedAt":"2026-09-20T00:00:00Z","revision":42}
@@ -50,6 +53,149 @@ class ChallengeRankingInboxConsumerTest {
         assertThat(captor.getValue().getPayload()).isEqualTo(EVENT);
         // 수신 시각은 주입된 Clock에서 마이크로초로 만든다(#213)
         assertThat(captor.getValue().getReceivedAt()).isEqualTo(LocalDateTime.parse("2026-09-23T09:00:00.123456"));
+    }
+
+    @Test @DisplayName("탈퇴 이벤트를 랭킹 Inbox에 challenge 집합체로 저장한다")
+    void consumeMemberLeft_stores() {
+        String left = """
+                {"eventId":"left-1","occurredAt":"2026-09-23T00:00:00Z","challengeId":5,"userId":7,
+                 "reason":"LEFT","challengeStatus":"ACTIVE"}""";
+        consumer.consumeMemberLeft(new ConsumerRecord<>("challenge.member.left", 0, 0L, "5", left));
+        var captor = ArgumentCaptor.forClass(ChallengeInbox.class);
+        verify(repository).save(captor.capture());
+        assertThat(captor.getValue().getMessageId()).isEqualTo("left-1");
+        assertThat(captor.getValue().getEventType()).isEqualTo("challenge.member.left");
+        assertThat(captor.getValue().getAggregateId()).isEqualTo(5L);
+    }
+
+    @Test @DisplayName("eventId가 없는 탈퇴 이벤트는 형식 오류로 던진다")
+    void consumeMemberLeft_missingEventId_throwsInvalidMessage() {
+        var record = new ConsumerRecord<>("challenge.member.left", 0, 0L, "5",
+                "{\"challengeId\":5,\"userId\":7,\"challengeStatus\":\"ACTIVE\"}");
+        assertThatThrownBy(() -> consumer.consumeMemberLeft(record))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE));
+        verifyNoInteractions(repository);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":200.9,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":\"200\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5.9,\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":\"5\",\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":9223372036854775808,\"challengeStatus\":\"ACTIVE\"}"
+    })
+    @DisplayName("탈퇴 이벤트의 challengeId · userId가 정수 노드가 아니면 바꿔 받지 않고 형식 오류로 던진다")
+    void consumeMemberLeft_nonIntegralId_throwsInvalidMessage(String message) {
+        var record = new ConsumerRecord<>("challenge.member.left", 0, 0L, "5", message);
+        assertThatThrownBy(() -> consumer.consumeMemberLeft(record))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE));
+        verifyNoInteractions(repository);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "{\"eventId\":123,\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"challengeId\":5,\"userId\":200,\"challengeStatus\":\"ACTIVE\"}"
+    })
+    @DisplayName("탈퇴 이벤트의 eventId가 숫자이거나 message_id 길이(100)를 넘으면 저장하지 않고 형식 오류로 던진다")
+    void consumeMemberLeft_invalidEventId_throwsInvalidMessage(String message) {
+        var record = new ConsumerRecord<>("challenge.member.left", 0, 0L, "5", message);
+        assertThatThrownBy(() -> consumer.consumeMemberLeft(record))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE));
+        verifyNoInteractions(repository);
+    }
+
+    @Test @DisplayName("탈퇴 이벤트의 eventId가 정확히 100자면 저장한다")
+    void consumeMemberLeft_eventIdAtLimit_stores() {
+        String id = "a".repeat(100);
+        String left = "{\"eventId\":\"" + id + "\",\"challengeId\":5,\"userId\":7,\"challengeStatus\":\"ACTIVE\"}";
+        consumer.consumeMemberLeft(new ConsumerRecord<>("challenge.member.left", 0, 0L, "5", left));
+        var captor = ArgumentCaptor.forClass(ChallengeInbox.class);
+        verify(repository).save(captor.capture());
+        assertThat(captor.getValue().getMessageId()).isEqualTo(id);
+    }
+
+    @Test @DisplayName("첫 JSON 값 뒤에 토큰이 남으면 저장을 시도하지 않고 형식 오류로 던진다")
+    void consume_trailingTokens_throwsInvalidMessage() {
+        String left = """
+                {"eventId":"left-1","occurredAt":"2026-09-23T00:00:00Z","challengeId":5,"userId":7,
+                 "reason":"LEFT","challengeStatus":"ACTIVE"}{}""";
+        assertThatThrownBy(() -> consumer.consumeMemberLeft(
+                new ConsumerRecord<>("challenge.member.left", 0, 0L, "5", left)))
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        assertThatThrownBy(() -> consumer.consumeRoutineExecutionCompleted(completed(EVENT + " trailing")))
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        verifyNoInteractions(repository);
+    }
+
+    @Test @DisplayName("탈퇴 이벤트의 long 범위를 넘는 userId는 DTO 변환 전에 정수 검사에서 거절한다")
+    void consumeMemberLeft_idOutOfLongRange_rejectedByIdCheck() {
+        var record = new ConsumerRecord<>("challenge.member.left", 0, 0L, "5",
+                "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":9223372036854775808,\"challengeStatus\":\"ACTIVE\"}");
+        // 변환 단계도 같은 오류 코드로 거절하므로, 범위 검사가 빠진 것을 메시지로 구별한다
+        assertThatThrownBy(() -> consumer.consumeMemberLeft(record))
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+                    assertThat(e.getMessage()).contains("정수가 아닙니다");
+                });
+        verifyNoInteractions(repository);
+    }
+
+    @Test @DisplayName("탈퇴 이벤트의 eventId 길이는 코드 포인트로 센다 — 이모지 100자는 저장하고 101자는 형식 오류로 던진다")
+    void consumeMemberLeft_eventIdLength_countsCodePoints() {
+        String hundred = "\uD83D\uDE00".repeat(100);
+        String left = "{\"eventId\":\"%s\",\"challengeId\":5,\"userId\":7,\"challengeStatus\":\"ACTIVE\"}";
+        consumer.consumeMemberLeft(new ConsumerRecord<>("challenge.member.left", 0, 0L, "5", left.formatted(hundred)));
+        var captor = ArgumentCaptor.forClass(ChallengeInbox.class);
+        verify(repository).save(captor.capture());
+        assertThat(captor.getValue().getMessageId()).isEqualTo(hundred);
+
+        assertThatThrownBy(() -> consumer.consumeMemberLeft(new ConsumerRecord<>(
+                "challenge.member.left", 0, 0L, "5", left.formatted(hundred + "\uD83D\uDE00"))))
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+    }
+
+    // jsonb는 문자열 · 키 안의 U+0000 이스케이프와 짝 없는 서로게이트, 범위를 넘는 숫자를 거절한다 — 저장 장애 재시도로 보내지 않는다.
+    // 1e1000은 저장되지만 1,001자리로 돌아와 처리 단계에서 다시 읽지 못한다
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"reason\":\"LEFT\\u0000\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"reason\":\"LEFT\\ud800\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"reason\":\"\\udc00LEFT\",\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"\\u0000\":1,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"extra\":[{\"x\":\"\\u0000\"}],\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"extra\":1e1000,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"extra\":1e131072,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"extra\":1e-16384,\"challengeStatus\":\"ACTIVE\"}",
+            "{\"eventId\":\"e\",\"challengeId\":5,\"userId\":7,\"extra\":[1.5],\"challengeStatus\":\"ACTIVE\"}"
+    })
+    @DisplayName("jsonb가 거절하는 문자나 정수가 아닌 숫자가 있으면 저장을 시도하지 않고 형식 오류로 던진다")
+    void consumeMemberLeft_jsonbUnsupportedText_throwsInvalidMessage(String message) {
+        var record = new ConsumerRecord<>("challenge.member.left", 0, 0L, "5", message);
+        assertThatThrownBy(() -> consumer.consumeMemberLeft(record))
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        verifyNoInteractions(repository);
+    }
+
+    @Test @DisplayName("jsonb 문자 검사는 공통 트리 읽기에 있어 완료 이벤트에도 적용된다 — 짝이 맞는 서로게이트와 다른 제어 문자는 통과한다")
+    void consume_jsonbUnsupportedText_appliesToAllListeners() {
+        assertThatThrownBy(() -> consumer.consumeRoutineExecutionCompleted(
+                completed(EVENT.replace("\"event-1\",", "\"event-1\",\"note\":\"a\\u0000\","))))
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        assertThatThrownBy(() -> consumer.consumeRoutineExecutionCompleted(
+                completed(EVENT.replace("\"event-1\",", "\"event-1\",\"note\":1e1000,"))))
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_EVENT_MESSAGE);
+        verifyNoInteractions(repository);
+
+        consumer.consumeRoutineExecutionCompleted(
+                completed(EVENT.replace("\"event-1\",", "\"event-1\",\"note\":\"\\ud83d\\ude00\\u0001\",")));
+        verify(repository).save(any());
     }
 
     @Test @DisplayName("개인 루틴 완료와 취소는 랭킹 Inbox에 넣지 않는다")

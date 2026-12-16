@@ -1367,6 +1367,47 @@ class ChallengeServiceTest {
         verify(challengeOutboxRepository).save(any(ChallengeOutbox.class));
     }
 
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = ChallengeLifecycleStatus.class, names = {"WAITING", "ACTIVE", "ENDED"})
+    @DisplayName("챌린지탈퇴_left페이로드에_탈퇴시점챌린지상태를싣는다")
+    void leaveChallenge_regularMember_payloadCarriesStatusAtLeave(ChallengeLifecycleStatus status) {
+        Challenge challenge = createChallenge(1L, "테스트 챌린지", true, null, status);
+        ChallengeMember member = createMember(challenge, 100L, ChallengeMemberRole.MEMBER);
+        when(challengeRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(challenge));
+        when(challengeMemberRepository.findByChallengeIdAndUserIdAndStatus(1L, 100L, MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(member));
+
+        challengeService.leaveChallenge(1L, 100L);
+
+        ArgumentCaptor<ChallengeOutbox> outboxCaptor = ArgumentCaptor.forClass(ChallengeOutbox.class);
+        verify(challengeOutboxRepository).save(outboxCaptor.capture());
+        assertThat(outboxCaptor.getValue().getEventType()).isEqualTo("challenge.member.left");
+        assertThat(outboxCaptor.getValue().getPayload())
+                .contains("\"challengeId\":1")
+                .contains("\"userId\":100")
+                .contains("\"challengeStatus\":\"" + status.name() + "\"");
+    }
+
+    @Test
+    @DisplayName("챌린지탈퇴_진행중챌린지의마지막방장이탈퇴하면_챌린지는종료되지만_페이로드에는ACTIVE를싣는다")
+    void leaveChallenge_whenLastLeaderLeavesActiveChallenge_payloadCarriesActive() {
+        Challenge challenge = createChallenge(1L, "테스트 챌린지", true, null, ChallengeLifecycleStatus.ACTIVE);
+        ChallengeMember leader = createMember(challenge, 100L, ChallengeMemberRole.LEADER);
+        when(challengeRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(challenge));
+        when(challengeMemberRepository.findByChallengeIdAndUserIdAndStatus(1L, 100L, MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(leader));
+        when(challengeMemberRepository.findFirstByChallengeIdAndStatusAndRoleNotOrderByJoinedAtAsc(
+                1L, MembershipStatus.ACTIVE, ChallengeMemberRole.LEADER))
+                .thenReturn(Optional.empty());
+
+        challengeService.leaveChallenge(1L, 100L);
+
+        assertThat(challenge.getStatus()).isEqualTo(ChallengeLifecycleStatus.ENDED);
+        ArgumentCaptor<ChallengeOutbox> outboxCaptor = ArgumentCaptor.forClass(ChallengeOutbox.class);
+        verify(challengeOutboxRepository).save(outboxCaptor.capture());
+        assertThat(outboxCaptor.getValue().getPayload()).contains("\"challengeStatus\":\"ACTIVE\"");
+    }
+
     private Challenge createChallenge(Long id,
                                       String title,
                                       boolean isPublic,

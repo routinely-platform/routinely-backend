@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.routinely.challenge_service.application.event.ChallengeMemberJoinedEvent;
+import com.routinely.challenge_service.application.event.ChallengeMemberLeftEvent;
 import com.routinely.challenge_service.application.routine.RoutineExecutionCompletedPayload;
 import com.routinely.challenge_service.domain.inbox.ChallengeInbox;
 import com.routinely.challenge_service.domain.inbox.ChallengeInboxRepository;
@@ -25,9 +26,10 @@ import static com.routinely.core.exception.ErrorCode.INVALID_EVENT_MESSAGE;
 /**
  * 랭킹 집계용 이벤트 Consumer. (#48, ADR-0028)
  *
- * <p>세 토픽을 소비한다.
+ * <p>네 토픽을 소비한다.
  * <ul>
- *     <li>{@code challenge.member.joined} — 멤버 참여 시 0회 랭킹 행을 만들기 위함</li>
+ *     <li>{@code challenge.member.joined} — 멤버 참여 시 0회 랭킹 행을 만들고, 재참여면 기존 점수를 ZSET에 복원하기 위함</li>
+ *     <li>{@code challenge.member.left} — 탈퇴 멤버를 ZSET에서 빼기 위함(summary는 남긴다, #158)</li>
  *     <li>{@code routine.execution.completed} — 인정 횟수 갱신을 위함 (routine-service #61 발행)</li>
  *     <li>{@code routine.execution.cancelled} — 취소 후 재계산한 인정 횟수 반영</li>
  * </ul>
@@ -66,6 +68,9 @@ public class ChallengeRankingInboxConsumer {
     /** 챌린지 루틴 이벤트에만 실리는 랭킹 스냅샷 필드. 개인 이벤트는 키째 생략한다(event-spec). */
     private static final List<String> RANKING_FIELDS = List.of("acceptedCount", "reachedAt", "revision");
 
+    /** {@code challenge_inbox.message_id} 컬럼 길이(V1__init.sql). */
+    private static final int MAX_MESSAGE_ID_LENGTH = 100;
+
     private final ChallengeInboxRepository inboxRepository;
     private final ObjectMapper objectMapper;
     private final Clock clock;
@@ -78,6 +83,29 @@ public class ChallengeRankingInboxConsumer {
         ChallengeMemberJoinedEvent payload = convert(readTree(record), ChallengeMemberJoinedEvent.class, record);
         requireEventId(payload.eventId(), KafkaTopic.CHALLENGE_MEMBER_JOINED, record);
         store(payload.eventId(), KafkaTopic.CHALLENGE_MEMBER_JOINED, record, payload.challengeId());
+    }
+
+    @KafkaListener(
+            topics = KafkaTopic.CHALLENGE_MEMBER_LEFT,
+            groupId = "challenge-service.ranking.member.left"
+    )
+    public void consumeMemberLeft(ConsumerRecord<String, String> record) {
+        JsonNode tree = readTree(record);
+        // 멱등성 키다 — DTO로 바꾸면 숫자 123도 "123"이 되고, 101자 이상은 저장에서 거절돼 저장 장애용 재시도를 탄다
+        if (!isMessageId(tree.get("eventId"))) {
+            logInvalid("eventId가 없거나 형식이 맞지 않아", record);
+            throw new BusinessException(INVALID_EVENT_MESSAGE,
+                    "%s 이벤트의 eventId가 없거나 형식이 맞지 않습니다.".formatted(KafkaTopic.CHALLENGE_MEMBER_LEFT));
+        }
+        // ZREM 대상 ID다 — Jackson 기본값은 200.9 · "200"을 200으로 바꿔 받으므로 정수 노드만 허용한다
+        if (!isLong(tree.get("challengeId")) || !isLong(tree.get("userId"))) {
+            logInvalid("challengeId · userId가 정수가 아니어서", record);
+            throw new BusinessException(INVALID_EVENT_MESSAGE,
+                    "%s 이벤트의 challengeId · userId가 정수가 아닙니다.".formatted(KafkaTopic.CHALLENGE_MEMBER_LEFT));
+        }
+        ChallengeMemberLeftEvent payload = convert(tree, ChallengeMemberLeftEvent.class, record);
+        requireEventId(payload.eventId(), KafkaTopic.CHALLENGE_MEMBER_LEFT, record);
+        store(payload.eventId(), KafkaTopic.CHALLENGE_MEMBER_LEFT, record, payload.challengeId());
     }
 
     @KafkaListener(
@@ -171,6 +199,8 @@ public class ChallengeRankingInboxConsumer {
             try {
                 tree = objectMapper.reader()
                         .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                        // 첫 값 뒤에 남은 토큰도 형식 오류다 — readTree는 첫 값만 읽고, 원문은 jsonb 저장에서 거절돼 재시도로 빠진다
+                        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                         .readTree(message);
             } catch (JsonProcessingException e) {
                 logInvalid("역직렬화 실패로", record);
@@ -182,6 +212,12 @@ public class ChallengeRankingInboxConsumer {
             // 값이 없는 레코드(tombstone) · 빈 문자열 · 본문이 JSON null
             logInvalid("본문이 비어", record);
             throw new BusinessException(INVALID_EVENT_MESSAGE, "%s 이벤트 본문이 비어 있습니다.".formatted(record.topic()));
+        }
+        // 원문은 Inbox payload(jsonb)에 그대로 들어간다 — jsonb가 거절하는 문자는 재시도로 복구되지 않는다
+        if (!JsonbText.storable(tree)) {
+            logInvalid("저장할 수 없는 값(NUL · 짝 없는 서로게이트 · 정수가 아닌 숫자)이 있어", record);
+            throw new BusinessException(INVALID_EVENT_MESSAGE,
+                    "%s 이벤트 본문에 저장할 수 없는 값(NUL · 짝 없는 서로게이트 · 정수가 아닌 숫자)이 있습니다.".formatted(record.topic()));
         }
         return tree;
     }
@@ -195,6 +231,22 @@ public class ChallengeRankingInboxConsumer {
             throw new BusinessException(INVALID_EVENT_MESSAGE,
                     "%s 이벤트 역직렬화에 실패했습니다.".formatted(record.topic()), e);
         }
+    }
+
+    /**
+     * 공백 아닌 문자열이고 {@code challenge_inbox.message_id}({@code VARCHAR(100)})에 들어가는 길이.
+     * VARCHAR는 문자(코드 포인트) 수로 센다 — {@code String.length()}는 이모지 하나를 2로 센다.
+     */
+    private static boolean isMessageId(JsonNode node) {
+        if (node == null || !node.isTextual() || node.textValue().isBlank()) {
+            return false;
+        }
+        String text = node.textValue();
+        return text.codePointCount(0, text.length()) <= MAX_MESSAGE_ID_LENGTH;
+    }
+
+    private static boolean isLong(JsonNode node) {
+        return node != null && node.isIntegralNumber() && node.canConvertToLong();
     }
 
     private static void logInvalid(String reason, ConsumerRecord<String, String> record) {
