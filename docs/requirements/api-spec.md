@@ -486,7 +486,26 @@ public class ApiResponse<T> {
 - Auth: ✅
 - 필드 · 오류 응답: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
 
+**Request** (선택 — 본문이 없어도 된다, #159)
+```json
+{
+  "newLeaderUserId": 42
+}
+```
+
 - 성공 응답: `200`
+
+**행위 규칙 (#159).** 일반 멤버는 어떤 상태에서든 자기만 `LEFT`가 된다. 방장은 **탈퇴 직전 챌린지 상태 × 탈퇴 직전 활성 인원(방장 포함)** 으로 갈린다.
+
+| | 방장 혼자 | 둘 이상 |
+|---|---|---|
+| `WAITING` | **하드 삭제** — 챌린지 · 멤버(과거 `LEFT` 포함) · 랭킹 행을 지운다. `challenge.member.left`를 발행하지 않는다. 이후 조회는 `404` | **승계** |
+| `ACTIVE` | `ENDED`로 전환 | **승계** |
+| `ENDED` | 그대로 `ENDED` | **승계** (같은 규칙) |
+
+- **승계 대상:** `newLeaderUserId`가 있으면 그 사람, 없거나 `null`이면 `joinedAt`이 가장 이른 활성 멤버(동률이면 멤버 행 `id`가 작은 쪽)
+- **지목 검증 — `400 VALIDATION_FAILED`:** `newLeaderUserId`를 보냈는데 ① 요청자가 방장이 아니다 ② 대상이 자기 자신이다 ③ 대상이 이 챌린지의 다른 활성 멤버가 아니다(없음 · 나감 · 혼자 남은 방장의 지목 포함). 검증은 모든 변경보다 먼저 하므로 실패하면 역할 · 멤버십 · 이벤트가 그대로다
+- **하드 삭제의 DB 밖 자원:** 대표 이미지(S3)와 랭킹 키(Redis `ranking:{challengeId}`)는 **커밋 뒤에** 지운다. 실패하면 경고 로그만 남기고 응답은 `200`이다(고아 파일 · 키를 감수한다 — 챌린지가 없어 읽히지 않는다)
 
 ---
 

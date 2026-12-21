@@ -325,7 +325,9 @@ NotificationService도 구독하지 않는다. 발송 직전 gRPC CheckNotificat
   "challengeId": 5,
   "userId": 1,
   "reason": "LEFT",
-  "challengeStatus": "ACTIVE"
+  "challengeStatus": "ACTIVE",
+  "newLeaderUserId": 3,
+  "challengeName": "아침 6시 기상"
 }
 ```
 
@@ -335,6 +337,12 @@ NotificationService도 구독하지 않는다. 발송 직전 gRPC CheckNotificat
 | `userId` | long | ✅ | 탈퇴/추방된 사용자 ID |
 | `reason` | string | ✅ | `LEFT` \| `EXPELLED` |
 | `challengeStatus` | string | ✅ | `WAITING` \| `ACTIVE` \| `ENDED` — **탈퇴 트랜잭션이 챌린지 행을 잠근 직후, 탈퇴 처리로 바뀌기 전의 상태** (#158). 혼자 남은 방장이 `ACTIVE` 챌린지를 나가면 같은 트랜잭션에서 `ENDED`로 바뀌지만 여기에는 `ACTIVE`가 실린다. `ENDED`는 이미 끝난 챌린지에서 탈퇴할 때만 실린다 |
+| `newLeaderUserId` | long \| null | — | 이 탈퇴로 방장이 된 사용자 (#159). 방장이 다른 활성 멤버를 남기고 나갈 때만 값이 있다 — 지목한 사람, 없으면 `joinedAt, id`가 가장 이른 멤버. 일반 멤버 탈퇴 · 혼자 남은 방장 탈퇴(`ENDED` 전환)는 `null` |
+| `challengeName` | string | — | 탈퇴 당시 챌린지 제목 (#159). `challenge.member.joined`와 같은 필드명 |
+
+**#159 이전 메시지와의 호환.** 두 필드는 #159에서 붙었다. 그 전에 적재 · 발행된 `left`에는 **키 자체가 없다.** 소비자는 키가 없는 것과 `null`을 같게 읽는다(승계 정보 없음). 지금 두 소비자(routine · 랭킹)는 이 두 필드를 쓰지 않으며, 옛 형식 · `null` · 값이 든 형식을 모두 같은 규칙으로 처리한다 — 두 리스너의 수신 검사는 아는 필드만 보고, routine 페이로드는 모르는 필드를 무시한다(`@JsonIgnoreProperties(ignoreUnknown = true)`). 세 형식은 두 서비스의 리스너 · 처리기 테스트로 고정했다.
+
+**발행하지 않는 경우 — 시작 전 빈 챌린지의 하드 삭제 (#159).** `WAITING` 챌린지에서 방장 혼자 남아 나가면 챌린지 · 멤버 · 랭킹 행을 지우고 **`left`를 적재하지 않는다**(`challenge.deleted` 같은 별도 이벤트도 없다). 시작 전이라 routine-service에는 이 챌린지의 루틴이 없고, 채팅방도 아직 없다. 삭제 전에 적재된 이 챌린지의 이벤트가 늦게 도착하면 랭킹 처리기는 "챌린지가 없다"를 보고 할 일 없이 `PROCESSED`로 끝낸다(아래).
 
 **소비자 처리**
 
@@ -349,6 +357,7 @@ NotificationService도 구독하지 않는다. 발송 직전 gRPC CheckNotificat
   - 리스너는 판정 입력을 **수신 단계에서** 검사해 어긋나면 같은 DLT로 보낸다 — 중복 키(ADR-0014) · 첫 JSON 값 뒤에 남은 토큰 · `eventId` 텍스트(100자 이하 — `message_id VARCHAR(100)`, 코드 포인트로 센다) · jsonb가 거절하는 문자(문자열 · 키 안의 `\u0000` 이스케이프 · 짝 없는 서로게이트) · 정수가 아닌 숫자(어느 필드든 — `1e131072`는 jsonb가 거절하고, `1e1000`은 1,001자리로 바뀌어 처리 단계에서 다시 읽지 못한다. 계약의 숫자는 모두 정수다) · `challengeId` · `userId` **정수 노드**(`200.9` · `"200"` 거부 — Jackson 기본값은 소수를 잘라 받는다) · `reason` · `occurredAt` 문자열 · 나머지 필드 타입. 처리 단계로 넘어간 메시지는 형식 오류로 실패하지 않으므로, 처리 실패 로그에 본문 조각이 든 Jackson 예외가 남지 않는다
   - **알려진 한계:** 재시도는 시간을 보장하지 않는다. Inbox 스케줄러는 `RECEIVED`를 ID순 100건씩 처리하고 같은 `aggregate_id`를 보류하지 않으므로, `challenge.started`가 `left`의 재시도 한도 안에 처리되지 않으면 `left`는 `FAILED`로 남고 수동 재처리가 필요하다. 그동안 탈퇴 멤버의 루틴이 켜진 채 남는다(완료는 gRPC 멤버 검증에서 막힌다)
 - **ChallengeService** (`challenge-service.ranking.member.left`, #158): 멤버 행을 잠그고 **지금도 `ACTIVE`가 아닐 때만** ZSET `ZREM`. summary 행은 지우지 않는다 — 재참여 `challenge.member.joined`가 그 점수로 ZSET에 복원한다
+  - **멤버 행이 없을 때 (#159):** 챌린지도 없으면 하드 삭제된 챌린지의 늦은 이벤트로 보고 **할 일 없이 `PROCESSED`**. 챌린지는 있는데 멤버만 없으면 지금처럼 예외 → 재시도 → `FAILED`. 같은 규칙을 `joined` · `routine.execution.completed` · `cancelled` 처리에도 쓴다. 챌린지 ID는 재사용되지 않고(IDENTITY) 하드 삭제 경로는 하나뿐이라 "챌린지가 없다 = 삭제됐다"가 성립한다
   - 리스너는 `eventId`가 100자(코드 포인트) 이하 문자열이 아니거나, ZREM 대상인 `challengeId` · `userId`가 **정수 노드**가 아니면(`200.9` · `"200"`) 형식 오류로 DLT에 보낸다. 랭킹 리스너 공통으로 첫 JSON 값 뒤에 남은 토큰과 jsonb가 거절하는 문자(`\u0000` · 짝 없는 서로게이트)와 정수가 아닌 숫자도 형식 오류다 — 원문이 Inbox `payload`(jsonb)에 그대로 들어가고, 저장 실패는 재시도로 복구되지 않는다
   - 멤버 버전 없이 joined/left 순서 역전을 흡수한다 — 두 처리 모두 DB의 현재 멤버 상태로 판단하므로 소비 순서와 무관하게 수렴한다. **단, 모든 이벤트가 성공 처리될 때만이다.** ZREM 뒤 재참여 `joined`의 Redis 쓰기가 재시도 한도를 넘기면 DB는 `ACTIVE`인데 ZSET에서 빠진 채 남는다 — ZSET 재구축 경로가 없는 기존 한계다. 멤버 버전은 routine-service가 `joined`를 소비하는 v2(#118)에서 넣는다
 - **ChatService**: `chat_room_members` 비활성화 + `left_at` · `newLeaderUserId`가 있으면 `OWNER` 승계 · SYSTEM 메시지. **방이 아직 없으면(`WAITING`) 할 일이 없다**
