@@ -3,6 +3,7 @@ package com.routinely.challenge_service.presentation.rest.challenge;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -80,6 +81,25 @@ class ChallengeLeaveApiTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
                 .andExpect(jsonPath("$.message").value("자기 자신을 다음 방장으로 지목할 수 없습니다."));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "{\"newLeaderUserId\":42.9}",
+            "{\"newLeaderUserId\":42.0}",
+            "{\"newLeaderUserId\":\"42\"}",
+            "{\"newLeaderUserId\":\"\"}",
+            "{\"newLeaderUserId\":true}",
+            "{\"newLeaderUserId\":[42]}",
+            "{\"newLeaderUserId\":{}}",
+            "{\"newLeaderUserId\":99999999999999999999}"
+    })
+    @DisplayName("지목 값이 JSON 정수 · null이 아니면 바꿔 받지 않고 400 BAD_REQUEST다 — 소수를 잘라 다른 사람을 지목하거나 빈 문자열이 미지정이 되지 않는다")
+    void nonIntegerDesignation_400WithoutCalling(String body) throws Exception {
+        mvc.perform(leave().contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("BAD_REQUEST"));
+        verifyNoInteractions(challengeLeaveService);
     }
 
     @Test

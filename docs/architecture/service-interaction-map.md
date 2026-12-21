@@ -252,7 +252,10 @@ sequenceDiagram
     C->>Rd: 멤버 잠금 · ACTIVE 아니면 ZREM
   else ACTIVE · ENDED + 방장 혼자
     Note over C: challenge.end() → ENDED<br/>left에는 변경 전 상태 · newLeaderUserId=null
-    C-->>R: challenge.member.left (challengeStatus=ACTIVE) ✅ #158
+    C-->>R: challenge.member.left (challengeStatus=변경 전 ACTIVE 또는 ENDED) ✅ #158
+    Note over R: ACTIVE·ENDED 모두 챌린지 루틴 is_active = false
+    C-->>C: challenge.member.left → 랭킹 Inbox ✅ #158
+    C->>Rd: 멤버 잠금 · ACTIVE 아니면 ZREM
   end
 
   Note over C: 삭제 뒤 늦게 온 이 챌린지의 이벤트 → 랭킹 처리기가<br/>"멤버도 챌린지도 없음"을 보고 PROCESSED ✅ #159

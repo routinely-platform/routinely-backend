@@ -33,6 +33,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -59,7 +60,7 @@ import static org.mockito.Mockito.verify;
  * 하드 삭제(#159)가 같은 챌린지를 건드리는 다른 트랜잭션과 겹칠 때의 동작을 실제 PostgreSQL로 고정한다.
  *
  * <p>Mock으로는 행 락과 FK를 검증할 수 없다. 한 트랜잭션이 락을 잡은 채로 다른 스레드를 돌리고,
- * 그 스레드가 <b>실제로 락을 기다리는 것</b>을 {@code pg_stat_activity}로 확인한 뒤 커밋한다.
+ * 그 스레드가 <b>이 트랜잭션 때문에 실제로 락을 기다리는 것</b>을 {@code pg_blocking_pids()}로 확인한 뒤 커밋한다.
  */
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -274,6 +275,22 @@ class ChallengeLeaveConcurrencyTest {
         org.mockito.Mockito.verifyNoInteractions(fileStorage, rankingRedisRepository);
     }
 
+    @Test
+    @DisplayName("바깥 트랜잭션 안에서 탈퇴를 부르면 시작 전에 거절한다 — 커밋 전에 S3 · Redis를 지우지 않는다")
+    void leaveInsideOuterTransaction_rejectedBeforeAnyChange() {
+        Long challengeId = saveWaitingChallengeWithLeader(TODAY.plusDays(3));
+        imageWriter.changeImage(challengeId, LEADER_ID, ChallengeImage.of("old-url", OLD_KEY));
+
+        assertThatThrownBy(() -> inTransaction(() -> {
+            leaveService.leave(challengeId, LEADER_ID, null);
+            return null;
+        })).isInstanceOf(IllegalTransactionStateException.class);
+
+        assertThat(challenges.findById(challengeId)).isPresent();
+        assertThat(members.findByChallengeIdAndUserId(challengeId, LEADER_ID).orElseThrow().isActive()).isTrue();
+        org.mockito.Mockito.verifyNoInteractions(fileStorage, rankingRedisRepository);
+    }
+
     // ── 헬퍼 ──
 
     private Long saveWaitingChallengeWithLeader(LocalDate startedAt) {
@@ -317,15 +334,22 @@ class ChallengeLeaveConcurrencyTest {
         return new TransactionTemplate(transactionManager).execute(status -> body.get());
     }
 
-    /** 다른 스레드에서 돌리고, 그 트랜잭션이 락을 기다리기 시작할 때까지 막는다. */
+    /**
+     * 다른 스레드에서 돌리고, 그 작업이 <b>지금 이 트랜잭션 때문에</b> 락을 기다리기 시작할 때까지 막는다.
+     *
+     * <p>반드시 {@link #inTransaction} 안에서 부른다. 이 스레드의 JDBC 호출은 진행 중인 트랜잭션의 커넥션을 쓰므로
+     * {@code pg_backend_pid()}가 선행 트랜잭션의 세션이다. {@code pg_blocking_pids()}로 그 세션에 막힌 세션이
+     * 생겼는지 본다 — DB 전체의 락 대기 수를 세면 무관한 세션의 대기로 너무 일찍 커밋할 수 있다.
+     */
     private CompletableFuture<Void> runAndAwaitLockWait(Runnable task) {
-        CompletableFuture<Void> running = CompletableFuture.runAsync(task);
         JdbcTemplate jdbc = new JdbcTemplate(dataSource);
+        Integer blockerPid = jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class);
+        CompletableFuture<Void> running = CompletableFuture.runAsync(task);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (System.nanoTime() < deadline) {
             Integer waiting = jdbc.queryForObject(
-                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
-                    Integer.class);
+                    "SELECT count(*) FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))",
+                    Integer.class, blockerPid);
             if (waiting != null && waiting > 0) {
                 return running;
             }

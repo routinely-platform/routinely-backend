@@ -81,7 +81,10 @@ DELETE challenge_member_summary  →  challenge_members  →  challenges   (한 
 >   랭킹 처리기는 챌린지가 아니라 멤버 행을 잠근 채 summary를 INSERT하므로, 이 잠금이 없으면 삭제 도중 summary가 다시 생겨
 >   `fk_cms_challenge` 위반으로 탈퇴가 실패한다(실제 PostgreSQL 테스트로 재현 · 고정)
 > - **DB 밖 자원** — 대표 이미지(S3)와 랭킹 키(Redis `ranking:{id}`)는 **커밋 뒤에** 지우고, 실패하면 경고만 남긴다.
->   트랜잭션 없는 `ChallengeLeaveService`가 트랜잭션 메서드의 반환(=커밋) 뒤에 정리한다 — 이미지 · 생성 서비스와 같은 모양
+>   트랜잭션 없는 `ChallengeLeaveService`가 트랜잭션 메서드의 반환(=커밋) 뒤에 정리한다 — 이미지 · 생성 서비스와 같은 모양.
+>   바깥 트랜잭션에 합류하면 "반환 = 커밋"이 깨지므로 `leave()`는 `Propagation.NEVER`로 그런 호출을 거절한다
+> - **지목 값 형식** — `newLeaderUserId`는 JSON 정수 · `null`만 받는다. Jackson 기본 변환(`42.9`→42, `""`→null)을 이 필드에서 끄고
+>   `400 BAD_REQUEST`로 거절한다. 다른 사람의 권한을 바꾸고, `null`이 되면 되돌릴 수 없는 삭제로 이어지는 필드이기 때문이다
 > - **늦은 이벤트** — 삭제 전에 적재된 이 챌린지의 이벤트는 랭킹 처리기가 "멤버도 챌린지도 없음"을 보고 `PROCESSED`로 끝낸다.
 >   챌린지는 있는데 멤버만 없으면 지금처럼 실패다
 

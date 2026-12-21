@@ -469,7 +469,7 @@
       "LeaveChallengeRequest" : {
         "properties" : {
           "newLeaderUserId" : {
-            "description" : "다음 방장으로 지목할 사용자 ID. 방장만 보낼 수 있고, 자신이 아닌 활성 멤버여야 한다. 없거나 null이면 가장 먼저 참여한 멤버가 승계한다.",
+            "description" : "다음 방장으로 지목할 사용자 ID. 방장만 보낼 수 있고, 자신이 아닌 활성 멤버여야 한다. 없거나 null이면 가장 먼저 참여한 멤버가 승계한다. JSON 정수만 받는다(소수 · 문자열은 400).",
             "example" : 42,
             "format" : "int64",
             "type" : [ "integer", "null" ]
