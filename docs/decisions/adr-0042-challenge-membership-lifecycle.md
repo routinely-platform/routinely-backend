@@ -50,7 +50,9 @@ POST /api/v1/challenges/{challengeId}/members/me/leave
 
 ```java
 ChallengeMemberLeftEvent(eventId, occurredAt, challengeId, userId, reason,
-                         Long newLeaderUserId)   // 승계가 없으면 null
+                         String challengeStatus,  // #158
+                         Long newLeaderUserId,    // 승계가 없으면 null
+                         String challengeName)    // #159 — 탈퇴 당시 제목
 ```
 
 ### 2.4 빈 챌린지 하드 삭제
@@ -65,6 +67,26 @@ DELETE challenge_member_summary  →  challenge_members  →  challenges   (한 
 > 정리하게 했다. [ADR-0044](adr-0044-challenge-routine-definition-ownership.md)가 챌린지 템플릿 자체를
 > 없애 **유일한 소비자가 사라졌고**, `WAITING` 챌린지는 루틴 인스턴스·채팅방·피드 카드가 모두
 > `challenge.started` 이후에 생기므로 **다른 소비자도 없다.** 받을 서비스가 없는 이벤트는 만들지 않는다.
+
+> **구현 (#159, 2026-12-20)** — 2.1 ~ 2.4 ✅. 구현하며 정한 것과 원래 결정과 달라진 점:
+>
+> - **분기 기준** — "탈퇴 직전 상태 × 탈퇴 직전 활성 인원(방장 포함)". 표에 없던 `ENDED`는 `ACTIVE`와 같은 규칙이다
+>   (혼자면 그대로 `ENDED`, 둘 이상이면 승계)
+> - **지목 검증(2.2 보강)** — 값이 있으면 요청자가 방장이고, 대상이 **자신이 아닌** 활성 멤버여야 한다. 일반 멤버가 보내거나
+>   혼자 남은 방장이 보내도 `400`. 명시적 `null`은 미지정이다. 검증을 변경보다 먼저 해 실패하면 아무것도 바뀌지 않는다
+> - **자동 승계 순서** — `joinedAt ASC, id ASC`. 시작 스냅샷(`challenge.started.members`)과 같은 순서로 동률을 끊는다
+> - **페이로드(2.3 변경)** — `challengeStatus`(#158) 뒤에 `newLeaderUserId`와 함께 **`challengeName`(탈퇴 당시 제목)** 을 싣는다.
+>   알림(#68)이 챌린지 정보를 갖지 않기 때문이다. 옛 메시지에는 두 키가 없고, 소비자는 없음과 `null`을 같게 읽는다
+> - **하드 삭제(2.4 보강)** — 챌린지 행 잠금 뒤 **그 챌린지의 멤버 행을 전부 잠그고** summary → members → challenges 순으로 지운다.
+>   랭킹 처리기는 챌린지가 아니라 멤버 행을 잠근 채 summary를 INSERT하므로, 이 잠금이 없으면 삭제 도중 summary가 다시 생겨
+>   `fk_cms_challenge` 위반으로 탈퇴가 실패한다(실제 PostgreSQL 테스트로 재현 · 고정)
+> - **DB 밖 자원** — 대표 이미지(S3)와 랭킹 키(Redis `ranking:{id}`)는 **커밋 뒤에** 지우고, 실패하면 경고만 남긴다.
+>   트랜잭션 없는 `ChallengeLeaveService`가 트랜잭션 메서드의 반환(=커밋) 뒤에 정리한다 — 이미지 · 생성 서비스와 같은 모양.
+>   바깥 트랜잭션에 합류하면 "반환 = 커밋"이 깨지므로 `leave()`는 `Propagation.NEVER`로 그런 호출을 거절한다
+> - **지목 값 형식** — `newLeaderUserId`는 JSON 정수 · `null`만 받는다. Jackson 기본 변환(`42.9`→42, `""`→null)을 이 필드에서 끄고
+>   `400 BAD_REQUEST`로 거절한다. 다른 사람의 권한을 바꾸고, `null`이 되면 되돌릴 수 없는 삭제로 이어지는 필드이기 때문이다
+> - **늦은 이벤트** — 삭제 전에 적재된 이 챌린지의 이벤트는 랭킹 처리기가 "멤버도 챌린지도 없음"을 보고 `PROCESSED`로 끝낸다.
+>   챌린지는 있는데 멤버만 없으면 지금처럼 실패다
 
 ### 2.5 탈퇴·강퇴 멤버의 기록
 

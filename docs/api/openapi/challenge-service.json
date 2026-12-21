@@ -466,6 +466,17 @@
         "required" : [ "categoryCode", "endedAt", "isPublic", "maxMembers", "routineTitle", "scheduleType", "startedAt", "title" ],
         "type" : "object"
       },
+      "LeaveChallengeRequest" : {
+        "properties" : {
+          "newLeaderUserId" : {
+            "description" : "다음 방장으로 지목할 사용자 ID. 방장만 보낼 수 있고, 자신이 아닌 활성 멤버여야 한다. 없거나 null이면 가장 먼저 참여한 멤버가 승계한다. JSON 정수만 받는다(소수 · 문자열은 400).",
+            "example" : 42,
+            "format" : "int64",
+            "type" : [ "integer", "null" ]
+          }
+        },
+        "type" : "object"
+      },
       "RankEntryResponse" : {
         "properties" : {
           "acceptedCount" : {
@@ -1328,6 +1339,15 @@
             "type" : "integer"
           }
         } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/LeaveChallengeRequest"
+              }
+            }
+          }
+        },
         "responses" : {
           "200" : {
             "content" : {
@@ -1344,11 +1364,20 @@
               "application/json" : {
                 "examples" : {
                   "BAD_REQUEST" : {
-                    "description" : "경로 변수 · 쿼리 값의 타입이 맞지 않는다(예: 숫자 자리에 문자)",
+                    "description" : "- 본문이 JSON으로 읽히지 않거나 필드 타입이 맞지 않는다\n- 경로 변수 · 쿼리 값의 타입이 맞지 않는다(예: 숫자 자리에 문자)",
                     "summary" : "BAD_REQUEST",
                     "value" : {
                       "errorCode" : "BAD_REQUEST",
                       "message" : "잘못된 요청입니다.",
+                      "success" : false
+                    }
+                  },
+                  "VALIDATION_FAILED" : {
+                    "description" : "newLeaderUserId를 보냈는데 요청자가 방장이 아니거나, 대상이 자기 자신이거나, 다른 활성 멤버가 아니다",
+                    "summary" : "VALIDATION_FAILED — 요청 값 · 규칙 위반(최상위 message)",
+                    "value" : {
+                      "errorCode" : "VALIDATION_FAILED",
+                      "message" : "유효성 검사에 실패했습니다.",
                       "success" : false
                     }
                   }

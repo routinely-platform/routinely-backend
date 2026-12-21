@@ -68,6 +68,24 @@ class ChallengeRankingInboxConsumerTest {
         assertThat(captor.getValue().getAggregateId()).isEqualTo(5L);
     }
 
+    @ParameterizedTest(name = "{index}")
+    @ValueSource(strings = {
+            // #159 이전 — 두 키가 없다
+            "{\"eventId\":\"evt-left\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"}",
+            // 승계 없음 — null
+            "{\"eventId\":\"evt-left\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\",\"newLeaderUserId\":null,\"challengeName\":\"저녁 러닝\"}",
+            // 승계 있음 — 값
+            "{\"eventId\":\"evt-left\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\",\"newLeaderUserId\":201,\"challengeName\":\"저녁 러닝\"}"
+    })
+    @DisplayName("left의 newLeaderUserId · challengeName이 없거나 null이거나 값이어도 그대로 저장한다(#159)")
+    void consumeMemberLeft_leaderSuccessionFields_oldNullOrValue_stored(String message) {
+        consumer.consumeMemberLeft(new ConsumerRecord<>("challenge.member.left", 0, 0L, "5", message));
+
+        ArgumentCaptor<ChallengeInbox> captor = ArgumentCaptor.forClass(ChallengeInbox.class);
+        verify(repository).save(captor.capture());
+        assertThat(captor.getValue().getPayload()).isEqualTo(message);
+    }
+
     @Test @DisplayName("eventId가 없는 탈퇴 이벤트는 형식 오류로 던진다")
     void consumeMemberLeft_missingEventId_throwsInvalidMessage() {
         var record = new ConsumerRecord<>("challenge.member.left", 0, 0L, "5",

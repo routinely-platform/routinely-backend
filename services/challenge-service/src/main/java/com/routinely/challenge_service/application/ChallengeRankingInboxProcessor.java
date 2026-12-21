@@ -5,9 +5,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.routinely.challenge_service.application.event.ChallengeMemberJoinedEvent;
 import com.routinely.challenge_service.application.event.ChallengeMemberLeftEvent;
 import com.routinely.challenge_service.application.routine.RoutineExecutionCompletedPayload;
+import com.routinely.challenge_service.domain.challenge.ChallengeRepository;
 import com.routinely.challenge_service.domain.inbox.ChallengeInbox;
 import com.routinely.challenge_service.domain.inbox.ChallengeInboxRepository;
 import com.routinely.challenge_service.domain.inbox.InboxStatus;
+import com.routinely.challenge_service.domain.member.ChallengeMember;
 import com.routinely.challenge_service.domain.member.ChallengeMemberRepository;
 import com.routinely.challenge_service.domain.member.MembershipStatus;
 import com.routinely.challenge_service.domain.summary.ChallengeMemberSummary;
@@ -22,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.Optional;
 
 import static com.routinely.core.exception.ErrorCode.INTERNAL_SERVER_ERROR;
 
@@ -43,6 +46,7 @@ public class ChallengeRankingInboxProcessor {
     private final ChallengeMemberSummaryRepository summaryRepository;
     private final ChallengeRankingRedisRepository rankingRedisRepository;
     private final ChallengeMemberRepository memberRepository;
+    private final ChallengeRepository challengeRepository;
     private final ObjectMapper objectMapper;
     private final Clock clock;
 
@@ -50,12 +54,14 @@ public class ChallengeRankingInboxProcessor {
                                           ChallengeMemberSummaryRepository summaryRepository,
                                           ChallengeRankingRedisRepository rankingRedisRepository,
                                           ChallengeMemberRepository memberRepository,
+                                          ChallengeRepository challengeRepository,
                                           ObjectMapper objectMapper,
                                           Clock clock) {
         this.inboxRepository = inboxRepository;
         this.summaryRepository = summaryRepository;
         this.rankingRedisRepository = rankingRedisRepository;
         this.memberRepository = memberRepository;
+        this.challengeRepository = challengeRepository;
         this.objectMapper = objectMapper;
         this.clock = clock;
     }
@@ -101,8 +107,10 @@ public class ChallengeRankingInboxProcessor {
         ChallengeMemberJoinedEvent event = deserialize(payloadJson, ChallengeMemberJoinedEvent.class,
                 KafkaTopic.CHALLENGE_MEMBER_JOINED);
 
-        var member = memberRepository.findLockedByChallengeIdAndUserId(event.challengeId(), event.userId())
-                .orElseThrow(() -> new BusinessException(INTERNAL_SERVER_ERROR, "랭킹 멤버를 찾을 수 없습니다."));
+        Optional<ChallengeMember> locked = lockMemberUnlessChallengeDeleted(
+                KafkaTopic.CHALLENGE_MEMBER_JOINED, event.challengeId(), event.userId());
+        if (locked.isEmpty()) return;
+        ChallengeMember member = locked.get();
         var existing = summaryRepository.findByChallengeIdAndUserId(event.challengeId(), event.userId());
         if (existing.isPresent()) {
             if (member.getStatus() == MembershipStatus.ACTIVE) {
@@ -130,9 +138,10 @@ public class ChallengeRankingInboxProcessor {
         ChallengeMemberLeftEvent event = deserialize(payloadJson, ChallengeMemberLeftEvent.class,
                 KafkaTopic.CHALLENGE_MEMBER_LEFT);
 
-        var member = memberRepository.findLockedByChallengeIdAndUserId(event.challengeId(), event.userId())
-                .orElseThrow(() -> new BusinessException(INTERNAL_SERVER_ERROR, "랭킹 멤버를 찾을 수 없습니다."));
-        if (member.getStatus() != MembershipStatus.ACTIVE) {
+        Optional<ChallengeMember> locked = lockMemberUnlessChallengeDeleted(
+                KafkaTopic.CHALLENGE_MEMBER_LEFT, event.challengeId(), event.userId());
+        if (locked.isEmpty()) return;
+        if (locked.get().getStatus() != MembershipStatus.ACTIVE) {
             rankingRedisRepository.remove(event.challengeId(), event.userId());
         }
     }
@@ -148,8 +157,10 @@ public class ChallengeRankingInboxProcessor {
         if (payload.challengeId() == null) return;
         validate(eventType, payload);
         // 이미 존재하는 멤버 행을 잠가 summary 최초 INSERT와 revision 비교도 직렬화한다.
-        var member = memberRepository.findLockedByChallengeIdAndUserId(payload.challengeId(), payload.userId())
-                .orElseThrow(() -> new BusinessException(INTERNAL_SERVER_ERROR, "랭킹 멤버를 찾을 수 없습니다."));
+        Optional<ChallengeMember> locked = lockMemberUnlessChallengeDeleted(
+                eventType, payload.challengeId(), payload.userId());
+        if (locked.isEmpty()) return;
+        ChallengeMember member = locked.get();
         ChallengeMemberSummary summary = summaryRepository
                 .findByChallengeIdAndUserId(payload.challengeId(), payload.userId())
                 .orElseGet(() -> ChallengeMemberSummary.create(payload.challengeId(), payload.userId()));
@@ -161,6 +172,30 @@ public class ChallengeRankingInboxProcessor {
         if (member.getStatus() == MembershipStatus.ACTIVE) {
             rankingRedisRepository.updateScore(payload.challengeId(), payload.userId(), payload.acceptedCount());
         }
+    }
+
+    /**
+     * 멤버 행을 잠가 돌려준다. 멤버가 없으면 챌린지가 있는지 본다 (#159 결정 2-B).
+     *
+     * <p>챌린지도 없으면 시작 전 빈 챌린지가 하드 삭제된 것이다 — 챌린지 ID는 재사용되지 않고 하드 삭제 경로는
+     * 그것 하나뿐이다. 삭제 전에 적재된 이벤트가 늦게 온 정상 흐름이므로 할 일 없이 PROCESSED로 끝낸다.
+     * 챌린지는 있는데 멤버만 없으면 진짜 이상이라 지금처럼 실패로 남긴다.
+     *
+     * <p><b>잠금 순서 계약:</b> summary를 쓰는 경로는 반드시 이 메서드로 멤버 행을 먼저 잠근 뒤에 쓴다.
+     * 하드 삭제({@code ChallengeService.hardDelete})가 같은 멤버 행을 summary 삭제보다 먼저 잠가 이 처리기와 줄을 서는 데
+     * 이 순서에 기대고 있다. 멤버 행을 잠그지 않고 summary를 쓰는 경로를 만들면 하드 삭제가 FK 위반으로 깨진다.
+     */
+    private Optional<ChallengeMember> lockMemberUnlessChallengeDeleted(String eventType, Long challengeId, Long userId) {
+        Optional<ChallengeMember> member = memberRepository.findLockedByChallengeIdAndUserId(challengeId, userId);
+        if (member.isPresent()) {
+            return member;
+        }
+        if (!challengeRepository.existsById(challengeId)) {
+            log.info("삭제된 챌린지의 이벤트라 건너뜁니다. eventType={}, challengeId={}, userId={}",
+                    eventType, challengeId, userId);
+            return Optional.empty();
+        }
+        throw new BusinessException(INTERNAL_SERVER_ERROR, "랭킹 멤버를 찾을 수 없습니다.");
     }
 
     private void validate(String eventType, RoutineExecutionCompletedPayload payload) {

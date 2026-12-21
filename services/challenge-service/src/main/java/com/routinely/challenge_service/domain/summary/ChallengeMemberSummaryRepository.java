@@ -2,6 +2,7 @@ package com.routinely.challenge_service.domain.summary;
 
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import java.util.List;
@@ -28,4 +29,8 @@ public interface ChallengeMemberSummaryRepository extends JpaRepository<Challeng
     long countActiveWithHigherScore(@Param("challengeId") Long challengeId, @Param("score") int score);
 
     List<ChallengeMemberSummary> findByChallengeIdAndUserIdIn(Long challengeId, List<Long> userIds);
+
+    @Modifying(flushAutomatically = true)
+    @Query("DELETE FROM ChallengeMemberSummary s WHERE s.challengeId = :challengeId")
+    int deleteAllByChallengeId(@Param("challengeId") Long challengeId);
 }

@@ -85,7 +85,7 @@ graph LR
 | `challenge.started` | Challenge | Routine · Notification · Chat | `challengeId` | 🟡 Routine ✅ — 멤버별 루틴 생성(#157) · Notification · Chat ⬜. 페이로드에 루틴 정의 · `members` · `leaderUserId`(#167) |
 | `challenge.ended` | Challenge | Notification · Chat | `challengeId` | ⬜ **미발행** — 코드는 전이만 한다 · 페이로드에 `members` 추가 🆕 |
 | `challenge.member.joined` | Challenge | **Challenge**(랭킹) · 🔵 v2: Routine · Chat (#118) | `challengeId` | 🟡 부분 |
-| `challenge.member.left` | Challenge | Chat · **Routine** · **Challenge**(랭킹 제외) · **Notification**(방장 승계) 🆕 | `challengeId` | 🟡 Routine ✅ — 챌린지 루틴 비활성화 · 랭킹 ✅ — ZREM(#158) · Chat · Notification ⬜. 페이로드에 `challengeStatus`(탈퇴 시점 상태, #158) |
+| `challenge.member.left` | Challenge | Chat · **Routine** · **Challenge**(랭킹 제외) · **Notification**(방장 승계) 🆕 | `challengeId` | 🟡 Routine ✅ — 챌린지 루틴 비활성화 · 랭킹 ✅ — ZREM(#158) · Chat · Notification ⬜. 페이로드에 `challengeStatus`(탈퇴 시점 상태, #158) · `newLeaderUserId` · `challengeName`(#159) ✅ |
 | ~~`challenge.deleted`~~ | ~~Challenge~~ | ~~Routine~~ | — | ⛔ **철회** (ADR-0042 개정 · ADR-0044) |
 | `routine.execution.completed` | Routine | Challenge | `userId` | ✅ |
 | **`routine.execution.cancelled`** | Routine | Challenge | `userId` | ✅ |
@@ -114,7 +114,8 @@ completed/cancelled는 같은 스냅샷 계약이며 개인 이벤트는 랭킹 
 | ✅ #157 | `challenge.started` **소비** | routine-service가 멤버마다 챌린지 루틴을 만든다. 정의는 페이로드에서 복사(추가 조회 없음). Inbox는 `InboxEventHandler` 목록을 `eventType` 키로 라우팅 — #158 `challenge.member.left`가 두 번째 처리기. 한 사용자 = 챌린지당 루틴 1개(`uq_routines_challenge_user`, V8) |
 | 🔧 #167 | `challenge.started` **페이로드** | 루틴 정의 5개(`routineTitle` · `categoryCode` · `scheduleType` · `daysOfWeek` · `targetCount`) + `members[{userId, joinedAt}]`(시작 시점 `ACTIVE`) + `leaderUserId` — 소비자가 추가 RPC 없이 루틴·채팅방을 만든다 |
 | ⛔ | ~~`challenge.deleted`~~ | **2026-09-13 철회.** 정리할 챌린지 템플릿이 ADR-0044로 사라졌고, `WAITING` 챌린지는 다른 서비스에 남기는 것이 없다 |
-| 🔧 | `challenge.member.left` **페이로드** | `newLeaderUserId` 추가 — 승계당한 사람이 자기가 방장이 된 걸 알 방법이 없었다 |
+| ✅ #159 | `challenge.member.left` **페이로드** | **`newLeaderUserId`(승계 없으면 `null`) · `challengeName`(탈퇴 당시 제목) 추가** — 승계당한 사람이 자기가 방장이 된 걸 알 방법이 없었고, 알림(#68)은 챌린지 정보를 갖지 않는다. 옛 메시지에는 두 키가 없다 — 두 소비자 모두 없음 · `null` · 값을 같은 규칙으로 처리한다(지금은 쓰지 않는다). **시작 전 빈 챌린지 하드 삭제는 `left`를 내지 않는다** |
+| ✅ #159 | 랭킹 처리기 — **삭제된 챌린지의 늦은 이벤트** | 멤버도 챌린지도 없으면 `PROCESSED`(할 일 없음), 챌린지는 있는데 멤버만 없으면 지금처럼 실패. `joined` · `left` · `completed` · `cancelled` 공통 |
 | ✅ #158 | `challenge.member.left` **구독자** | **Routine 추가**(챌린지 루틴 비활성화 + `active=false` 알림 예약) · **Challenge 추가**(랭킹 제외 + ZSET `ZREM`, summary 유지). 랭킹은 멤버 잠금 + 현재 상태로 joined/left 순서 역전을 흡수한다 — 멤버 버전은 v2(#118) |
 | ✅ #158 | `challenge.member.left` **페이로드** | **`challengeStatus` 추가** — 락 직후 · 탈퇴 처리 전 상태. routine-service가 "시작 전 탈퇴인가"를 판정한다: `WAITING`이면 루틴이 있어도 no-op(재참여 멤버십의 루틴), 그 밖에 루틴이 없으면 `challenge.started` 미처리로 보고 재시도 |
 | ✅ #158 | `challenge.member.joined` **랭킹 처리** | summary가 있으면 0으로 되돌리지 않고 **기존 점수로 ZSET 복원**(재참여) |
@@ -223,32 +224,41 @@ sequenceDiagram
   end
 ```
 
-### 4-2. 방장 탈퇴 — 승계 / 삭제
+### 4-2. 방장 탈퇴 — 승계 / 삭제 (#159 ✅)
 
 ```mermaid
 sequenceDiagram
   actor L as 방장
   participant C as challenge-service
+  participant S3 as S3
   participant R as routine-service
   participant H as chat-service
   participant Rd as Redis ZSET
 
-  L->>C: POST /challenges/{id}/members/me/leave
+  L->>C: POST /challenges/{id}/members/me/leave { newLeaderUserId? }
+  Note over C: 챌린지 행 잠금 → 탈퇴 직전 상태 읽기<br/>지목 검증(방장 · 자기 자신 아님 · 다른 활성 멤버) — 실패면 400, 무변경
 
-  alt WAITING + 방장 혼자
-    Note over C: summary → members → challenges 삭제<br/>다른 서비스에 알리지 않는다
-  else 다른 활성 멤버 있음
-    Note over C: 지목자 또는 joinedAt 첫 멤버로 승계
-    C-->>R: challenge.member.left (challengeStatus ✅ · newLeaderUserId 🆕)
+  alt WAITING + 방장 혼자 — 하드 삭제 ✅ #159
+    Note over C: 멤버 행 전부 잠금(랭킹 처리기와 직렬화)<br/>→ summary → members → challenges 삭제<br/>left를 적재하지 않는다
+    C->>S3: 커밋 뒤 대표 이미지 삭제 (실패는 경고)
+    C->>Rd: 커밋 뒤 DEL ranking:{id} (실패는 경고)
+  else 다른 활성 멤버 있음 — 승계 ✅ #159
+    Note over C: 지목자, 없으면 joinedAt · id가 가장 이른 멤버
+    C-->>R: challenge.member.left (challengeStatus · newLeaderUserId · challengeName) ✅
     Note over R: ACTIVE·ENDED면 챌린지 루틴 is_active = false ✅ #158<br/>WAITING이면 건드리지 않는다(루틴이 아직 없다)
     C-->>H: challenge.member.left ⬜
-    Note over H: 방 퇴장 + OWNER 승계
+    Note over H: 방 퇴장 + OWNER 승계 (#77)
     C-->>C: challenge.member.left → 랭킹 Inbox ✅ #158
     C->>Rd: 멤버 잠금 · ACTIVE 아니면 ZREM
-  else ACTIVE + 방장 혼자
-    Note over C: challenge.end() → ENDED<br/>left에는 변경 전 ACTIVE를 싣는다
-    C-->>R: challenge.member.left (challengeStatus=ACTIVE) ✅ #158
+  else ACTIVE · ENDED + 방장 혼자
+    Note over C: challenge.end() → ENDED<br/>left에는 변경 전 상태 · newLeaderUserId=null
+    C-->>R: challenge.member.left (challengeStatus=변경 전 ACTIVE 또는 ENDED) ✅ #158
+    Note over R: ACTIVE·ENDED 모두 챌린지 루틴 is_active = false
+    C-->>C: challenge.member.left → 랭킹 Inbox ✅ #158
+    C->>Rd: 멤버 잠금 · ACTIVE 아니면 ZREM
   end
+
+  Note over C: 삭제 뒤 늦게 온 이 챌린지의 이벤트 → 랭킹 처리기가<br/>"멤버도 챌린지도 없음"을 보고 PROCESSED ✅ #159
 ```
 
 ### 4-3. 탈퇴 소비 — 상태 × 루틴 유무 (#158)

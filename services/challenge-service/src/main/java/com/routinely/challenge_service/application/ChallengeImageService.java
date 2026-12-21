@@ -91,7 +91,11 @@ public class ChallengeImageService {
         }
     }
 
-    private void deleteQuietly(String objectKey) {
+    /**
+     * 커밋이 끝난 뒤 더는 참조되지 않는 오브젝트를 지운다. 실패하면 경고만 남긴다(고아 파일 감수).
+     * 하드 삭제한 챌린지의 이미지 정리({@link ChallengeLeaveService})도 이 규칙을 쓴다.
+     */
+    void deleteQuietly(String objectKey) {
         if (objectKey == null) {
             return;
         }

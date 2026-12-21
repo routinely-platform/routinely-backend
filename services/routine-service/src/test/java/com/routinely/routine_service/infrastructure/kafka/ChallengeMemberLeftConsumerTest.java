@@ -76,6 +76,26 @@ class ChallengeMemberLeftConsumerTest {
         assertThat(saved.getPayload()).isEqualTo(MESSAGE);
     }
 
+    @ParameterizedTest(name = "{index}")
+    @ValueSource(strings = {
+            // #159 이전 — 두 키가 없다
+            "{\"eventId\":\"evt-left\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"}",
+            // 승계 없음 — null
+            "{\"eventId\":\"evt-left\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\",\"newLeaderUserId\":null,\"challengeName\":\"저녁 러닝\"}",
+            // 승계 있음 — 값
+            "{\"eventId\":\"evt-left\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\",\"newLeaderUserId\":201,\"challengeName\":\"저녁 러닝\"}"
+    })
+    @DisplayName("newLeaderUserId_challengeName이_없거나_null이거나_값이어도_그대로_RECEIVED_저장한다(#159)")
+    void consume_leaderSuccessionFields_oldNullOrValue_stored(String message) {
+        when(inboxRepository.existsByMessageId("evt-left")).thenReturn(false);
+
+        consumer.consume(record(message));
+
+        ArgumentCaptor<RoutineInbox> captor = ArgumentCaptor.forClass(RoutineInbox.class);
+        verify(inboxRepository).save(captor.capture());
+        assertThat(captor.getValue().getPayload()).isEqualTo(message);
+    }
+
     @Test
     @DisplayName("같은_eventId가_이미_있으면_저장하지_않는다")
     void consume_duplicate_skips() {

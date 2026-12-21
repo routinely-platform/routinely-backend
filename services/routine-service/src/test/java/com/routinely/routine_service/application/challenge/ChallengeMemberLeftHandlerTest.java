@@ -111,6 +111,27 @@ class ChallengeMemberLeftHandlerTest {
         verify(eventPublisher).publishNotificationScheduled(routine);
     }
 
+    @ParameterizedTest(name = "{index}")
+    @ValueSource(strings = {
+            // #159 이전 — 두 키가 없다
+            "{\"eventId\":\"evt-left\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\"}",
+            // 승계 없음 — null
+            "{\"eventId\":\"evt-left\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\",\"newLeaderUserId\":null,\"challengeName\":\"저녁 러닝\"}",
+            // 승계 있음 — 값
+            "{\"eventId\":\"evt-left\",\"occurredAt\":\"2026-11-20T00:00:00Z\",\"challengeId\":5,\"userId\":200,\"reason\":\"LEFT\",\"challengeStatus\":\"ACTIVE\",\"newLeaderUserId\":201,\"challengeName\":\"저녁 러닝\"}"
+    })
+    @DisplayName("newLeaderUserId_challengeName이_없거나_null이거나_값이어도_같은규칙으로_루틴을_끈다(#159)")
+    void handle_leaderSuccessionFields_oldNullOrValue_deactivates(String payload) {
+        Routine routine = activeRoutine();
+        givenRoutine(routine);
+
+        handler.handle(RoutineInbox.received("evt-left", "challenge.member.left", payload, "CHALLENGE", CHALLENGE_ID,
+                LocalDateTime.of(2026, 11, 20, 9, 0)));
+
+        assertThat(routine.isActive()).isFalse();
+        verify(eventPublisher).publishNotificationScheduled(routine);
+    }
+
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"ACTIVE", "ENDED"})
     @DisplayName("시작뒤_탈퇴인데_루틴이없으면_started미처리로보고_예외를던져_재시도시킨다")

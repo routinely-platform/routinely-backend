@@ -1,6 +1,8 @@
 package com.routinely.challenge_service.application;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.routinely.challenge_service.application.dto.ChallengeLeaveResult;
 import com.routinely.challenge_service.application.dto.ChallengeListResult;
 import com.routinely.challenge_service.application.dto.ChallengeResult;
 import com.routinely.challenge_service.application.dto.CreateChallengeCommand;
@@ -21,6 +23,7 @@ import com.routinely.challenge_service.domain.member.MemberCountProjection;
 import com.routinely.challenge_service.domain.member.MembershipStatus;
 import com.routinely.challenge_service.domain.outbox.ChallengeOutbox;
 import com.routinely.challenge_service.domain.outbox.ChallengeOutboxRepository;
+import com.routinely.challenge_service.domain.summary.ChallengeMemberSummaryRepository;
 import com.routinely.core.exception.BusinessException;
 import com.routinely.core.exception.ErrorCode;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -46,6 +50,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -62,6 +67,7 @@ class ChallengeServiceTest {
     private ChallengeQueryRepository challengeQueryRepository;
     private ChallengeMemberRepository challengeMemberRepository;
     private ChallengeOutboxRepository challengeOutboxRepository;
+    private ChallengeMemberSummaryRepository challengeMemberSummaryRepository;
     private ObjectMapper objectMapper;
     private ChallengeService challengeService;
 
@@ -72,7 +78,9 @@ class ChallengeServiceTest {
         challengeMemberRepository = mock(ChallengeMemberRepository.class);
         challengeOutboxRepository = mock(ChallengeOutboxRepository.class);
         objectMapper = new ObjectMapper();
-        challengeService = new ChallengeService(challengeRepository, challengeQueryRepository, challengeMemberRepository, challengeOutboxRepository, objectMapper, FIXED_CLOCK);
+        challengeMemberSummaryRepository = mock(ChallengeMemberSummaryRepository.class);
+        challengeService = new ChallengeService(challengeRepository, challengeQueryRepository, challengeMemberRepository,
+                challengeOutboxRepository, challengeMemberSummaryRepository, objectMapper, FIXED_CLOCK);
     }
 
     @Test
@@ -1285,15 +1293,16 @@ class ChallengeServiceTest {
         verify(challengeOutboxRepository, never()).save(any(ChallengeOutbox.class));
     }
 
+    // ── 탈퇴 (#159) ──
+
     @Test
     @DisplayName("챌린지탈퇴_챌린지가존재하지않으면_예외를던진다")
     void leaveChallenge_whenChallengeNotFound_throwsException() {
         when(challengeRepository.findByIdForUpdate(1L)).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> challengeService.leaveChallenge(1L, 100L))
-                .isInstanceOfSatisfying(BusinessException.class, exception -> {
-                    assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.CHALLENGE_NOT_FOUND);
-                });
+        assertThatThrownBy(() -> challengeService.leaveChallenge(1L, 100L, null))
+                .isInstanceOfSatisfying(BusinessException.class, exception ->
+                        assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.CHALLENGE_NOT_FOUND));
     }
 
     @Test
@@ -1304,108 +1313,218 @@ class ChallengeServiceTest {
         when(challengeMemberRepository.findByChallengeIdAndUserIdAndStatus(1L, 100L, MembershipStatus.ACTIVE))
                 .thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> challengeService.leaveChallenge(1L, 100L))
-                .isInstanceOfSatisfying(BusinessException.class, exception -> {
-                    assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.NOT_CHALLENGE_MEMBER);
-                });
-    }
-
-    @Test
-    @DisplayName("챌린지탈퇴_일반멤버는_탈퇴처리되고_아웃박스가저장된다")
-    void leaveChallenge_regularMember_leavesAndSavesOutbox() {
-        Challenge challenge = createChallenge(1L, "테스트 챌린지", true, null, ChallengeLifecycleStatus.WAITING);
-        ChallengeMember member = createMember(challenge, 100L, ChallengeMemberRole.MEMBER);
-        when(challengeRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(challenge));
-        when(challengeMemberRepository.findByChallengeIdAndUserIdAndStatus(1L, 100L, MembershipStatus.ACTIVE))
-                .thenReturn(Optional.of(member));
-
-        challengeService.leaveChallenge(1L, 100L);
-
-        assertThat(member.getStatus()).isEqualTo(MembershipStatus.LEFT);
-        assertThat(challenge.getStatus()).isEqualTo(ChallengeLifecycleStatus.WAITING);
-        verify(challengeOutboxRepository).save(any(ChallengeOutbox.class));
-    }
-
-    @Test
-    @DisplayName("챌린지탈퇴_방장탈퇴시_다른멤버가있으면_가장먼저합류한멤버에게위임하고탈퇴한다")
-    void leaveChallenge_whenLeaderLeaves_delegatesToEarliestMember() {
-        Challenge challenge = createChallenge(1L, "테스트 챌린지", true, null, ChallengeLifecycleStatus.WAITING);
-        ChallengeMember leader = createMember(challenge, 100L, ChallengeMemberRole.LEADER);
-        ChallengeMember successor = createMember(challenge, 200L, ChallengeMemberRole.MEMBER);
-        when(challengeRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(challenge));
-        when(challengeMemberRepository.findByChallengeIdAndUserIdAndStatus(1L, 100L, MembershipStatus.ACTIVE))
-                .thenReturn(Optional.of(leader));
-        when(challengeMemberRepository.findFirstByChallengeIdAndStatusAndRoleNotOrderByJoinedAtAsc(
-                1L, MembershipStatus.ACTIVE, ChallengeMemberRole.LEADER))
-                .thenReturn(Optional.of(successor));
-
-        challengeService.leaveChallenge(1L, 100L);
-
-        assertThat(successor.getRole()).isEqualTo(ChallengeMemberRole.LEADER);
-        assertThat(leader.getRole()).isEqualTo(ChallengeMemberRole.MEMBER);
-        assertThat(leader.getStatus()).isEqualTo(MembershipStatus.LEFT);
-        assertThat(challenge.getStatus()).isEqualTo(ChallengeLifecycleStatus.WAITING);
-        verify(challengeOutboxRepository).save(any(ChallengeOutbox.class));
-    }
-
-    @Test
-    @DisplayName("챌린지탈퇴_방장이마지막멤버이면_챌린지가종료된다")
-    void leaveChallenge_whenLeaderIsLastMember_endsChallenge() {
-        Challenge challenge = createChallenge(1L, "테스트 챌린지", true, null, ChallengeLifecycleStatus.WAITING);
-        ChallengeMember leader = createMember(challenge, 100L, ChallengeMemberRole.LEADER);
-        when(challengeRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(challenge));
-        when(challengeMemberRepository.findByChallengeIdAndUserIdAndStatus(1L, 100L, MembershipStatus.ACTIVE))
-                .thenReturn(Optional.of(leader));
-        when(challengeMemberRepository.findFirstByChallengeIdAndStatusAndRoleNotOrderByJoinedAtAsc(
-                1L, MembershipStatus.ACTIVE, ChallengeMemberRole.LEADER))
-                .thenReturn(Optional.empty());
-
-        challengeService.leaveChallenge(1L, 100L);
-
-        assertThat(challenge.getStatus()).isEqualTo(ChallengeLifecycleStatus.ENDED);
-        assertThat(leader.getStatus()).isEqualTo(MembershipStatus.LEFT);
-        verify(challengeOutboxRepository).save(any(ChallengeOutbox.class));
+        assertThatThrownBy(() -> challengeService.leaveChallenge(1L, 100L, null))
+                .isInstanceOfSatisfying(BusinessException.class, exception ->
+                        assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.NOT_CHALLENGE_MEMBER));
     }
 
     @ParameterizedTest(name = "{0}")
     @EnumSource(value = ChallengeLifecycleStatus.class, names = {"WAITING", "ACTIVE", "ENDED"})
-    @DisplayName("챌린지탈퇴_left페이로드에_탈퇴시점챌린지상태를싣는다")
-    void leaveChallenge_regularMember_payloadCarriesStatusAtLeave(ChallengeLifecycleStatus status) {
+    @DisplayName("챌린지탈퇴_일반멤버는_상태와무관하게_자기만LEFT가되고_승계없는left를싣는다")
+    void leaveChallenge_regularMember_leavesOnlySelf(ChallengeLifecycleStatus status) throws Exception {
         Challenge challenge = createChallenge(1L, "테스트 챌린지", true, null, status);
         ChallengeMember member = createMember(challenge, 100L, ChallengeMemberRole.MEMBER);
-        when(challengeRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(challenge));
-        when(challengeMemberRepository.findByChallengeIdAndUserIdAndStatus(1L, 100L, MembershipStatus.ACTIVE))
-                .thenReturn(Optional.of(member));
+        stubLeave(challenge, member);
 
-        challengeService.leaveChallenge(1L, 100L);
+        ChallengeLeaveResult result = challengeService.leaveChallenge(1L, 100L, null);
 
-        ArgumentCaptor<ChallengeOutbox> outboxCaptor = ArgumentCaptor.forClass(ChallengeOutbox.class);
-        verify(challengeOutboxRepository).save(outboxCaptor.capture());
-        assertThat(outboxCaptor.getValue().getEventType()).isEqualTo("challenge.member.left");
-        assertThat(outboxCaptor.getValue().getPayload())
-                .contains("\"challengeId\":1")
-                .contains("\"userId\":100")
-                .contains("\"challengeStatus\":\"" + status.name() + "\"");
+        assertThat(result.hardDeleted()).isFalse();
+        assertThat(member.getStatus()).isEqualTo(MembershipStatus.LEFT);
+        assertThat(challenge.getStatus()).isEqualTo(status);
+        JsonNode payload = savedLeftPayload();
+        assertThat(payload.get("challengeId").asLong()).isEqualTo(1L);
+        assertThat(payload.get("userId").asLong()).isEqualTo(100L);
+        assertThat(payload.get("challengeStatus").asText()).isEqualTo(status.name());
+        assertThat(payload.get("newLeaderUserId").isNull()).isTrue();
+        assertThat(payload.get("challengeName").asText()).isEqualTo("테스트 챌린지");
+        verify(challengeMemberRepository, never()).countByChallengeIdAndStatus(any(), any());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = ChallengeLifecycleStatus.class, names = {"WAITING", "ACTIVE", "ENDED"})
+    @DisplayName("챌린지탈퇴_방장_둘이상이면_지목이없을때_가장이른참여자에게승계하고_새방장을싣는다")
+    void leaveChallenge_leaderWithOthers_autoSuccession(ChallengeLifecycleStatus status) throws Exception {
+        Challenge challenge = createChallenge(1L, "테스트 챌린지", true, null, status);
+        ChallengeMember leader = createMember(challenge, 100L, ChallengeMemberRole.LEADER);
+        ChallengeMember successor = createMember(challenge, 200L, ChallengeMemberRole.MEMBER);
+        stubLeave(challenge, leader);
+        when(challengeMemberRepository.countByChallengeIdAndStatus(1L, MembershipStatus.ACTIVE)).thenReturn(3);
+        when(challengeMemberRepository.findFirstByChallengeIdAndStatusAndRoleNotOrderByJoinedAtAscIdAsc(
+                1L, MembershipStatus.ACTIVE, ChallengeMemberRole.LEADER)).thenReturn(Optional.of(successor));
+
+        ChallengeLeaveResult result = challengeService.leaveChallenge(1L, 100L, null);
+
+        assertThat(result.hardDeleted()).isFalse();
+        assertThat(successor.getRole()).isEqualTo(ChallengeMemberRole.LEADER);
+        assertThat(leader.getRole()).isEqualTo(ChallengeMemberRole.MEMBER);
+        assertThat(leader.getStatus()).isEqualTo(MembershipStatus.LEFT);
+        assertThat(challenge.getStatus()).isEqualTo(status);
+        JsonNode payload = savedLeftPayload();
+        assertThat(payload.get("newLeaderUserId").asLong()).isEqualTo(200L);
+        assertThat(payload.get("challengeStatus").asText()).isEqualTo(status.name());
+        verifyNoHardDelete();
     }
 
     @Test
-    @DisplayName("챌린지탈퇴_진행중챌린지의마지막방장이탈퇴하면_챌린지는종료되지만_페이로드에는ACTIVE를싣는다")
-    void leaveChallenge_whenLastLeaderLeavesActiveChallenge_payloadCarriesActive() {
+    @DisplayName("챌린지탈퇴_방장이다른활성멤버를지목하면_그멤버가승계하고_자동후보는찾지않는다")
+    void leaveChallenge_leaderDesignates_designatedBecomesLeader() throws Exception {
         Challenge challenge = createChallenge(1L, "테스트 챌린지", true, null, ChallengeLifecycleStatus.ACTIVE);
         ChallengeMember leader = createMember(challenge, 100L, ChallengeMemberRole.LEADER);
-        when(challengeRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(challenge));
-        when(challengeMemberRepository.findByChallengeIdAndUserIdAndStatus(1L, 100L, MembershipStatus.ACTIVE))
-                .thenReturn(Optional.of(leader));
-        when(challengeMemberRepository.findFirstByChallengeIdAndStatusAndRoleNotOrderByJoinedAtAsc(
-                1L, MembershipStatus.ACTIVE, ChallengeMemberRole.LEADER))
+        ChallengeMember designated = createMember(challenge, 300L, ChallengeMemberRole.MEMBER);
+        stubLeave(challenge, leader);
+        when(challengeMemberRepository.findByChallengeIdAndUserIdAndStatus(1L, 300L, MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(designated));
+        when(challengeMemberRepository.countByChallengeIdAndStatus(1L, MembershipStatus.ACTIVE)).thenReturn(3);
+
+        challengeService.leaveChallenge(1L, 100L, 300L);
+
+        assertThat(designated.getRole()).isEqualTo(ChallengeMemberRole.LEADER);
+        assertThat(leader.getRole()).isEqualTo(ChallengeMemberRole.MEMBER);
+        assertThat(leader.getStatus()).isEqualTo(MembershipStatus.LEFT);
+        assertThat(savedLeftPayload().get("newLeaderUserId").asLong()).isEqualTo(300L);
+        verify(challengeMemberRepository, never())
+                .findFirstByChallengeIdAndStatusAndRoleNotOrderByJoinedAtAscIdAsc(any(), any(), any());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = ChallengeLifecycleStatus.class, names = {"ACTIVE", "ENDED"})
+    @DisplayName("챌린지탈퇴_진행중·종료챌린지의혼자남은방장이탈퇴하면_ENDED가되고_탈퇴시점상태를싣는다")
+    void leaveChallenge_lastLeaderOfStartedChallenge_ends(ChallengeLifecycleStatus status) throws Exception {
+        Challenge challenge = createChallenge(1L, "테스트 챌린지", true, null, status);
+        ChallengeMember leader = createMember(challenge, 100L, ChallengeMemberRole.LEADER);
+        stubLeave(challenge, leader);
+        when(challengeMemberRepository.countByChallengeIdAndStatus(1L, MembershipStatus.ACTIVE)).thenReturn(1);
+
+        ChallengeLeaveResult result = challengeService.leaveChallenge(1L, 100L, null);
+
+        assertThat(result.hardDeleted()).isFalse();
+        assertThat(challenge.getStatus()).isEqualTo(ChallengeLifecycleStatus.ENDED);
+        assertThat(leader.getStatus()).isEqualTo(MembershipStatus.LEFT);
+        JsonNode payload = savedLeftPayload();
+        assertThat(payload.get("challengeStatus").asText()).isEqualTo(status.name());
+        assertThat(payload.get("newLeaderUserId").isNull()).isTrue();
+        verifyNoHardDelete();
+    }
+
+    @Test
+    @DisplayName("챌린지탈퇴_시작전챌린지의혼자남은방장이탈퇴하면_멤버를잠근뒤_summary→members→challenges순으로지우고_이벤트를내지않는다")
+    void leaveChallenge_lastLeaderOfWaitingChallenge_hardDeletes() {
+        Challenge challenge = createChallenge(1L, "테스트 챌린지", true, null, ChallengeLifecycleStatus.WAITING);
+        challenge.changeImage(com.routinely.challenge_service.domain.challenge.ChallengeImage.of("url", "challenge-images/old.jpg"));
+        ChallengeMember leader = createMember(challenge, 100L, ChallengeMemberRole.LEADER);
+        stubLeave(challenge, leader);
+        when(challengeMemberRepository.countByChallengeIdAndStatus(1L, MembershipStatus.ACTIVE)).thenReturn(1);
+
+        ChallengeLeaveResult result = challengeService.leaveChallenge(1L, 100L, null);
+
+        assertThat(result.hardDeleted()).isTrue();
+        assertThat(result.challengeId()).isEqualTo(1L);
+        assertThat(result.imageObjectKey()).isEqualTo("challenge-images/old.jpg");
+        InOrder order = inOrder(challengeMemberRepository, challengeMemberSummaryRepository, challengeRepository);
+        order.verify(challengeMemberRepository).findAllLockedByChallengeId(1L);
+        order.verify(challengeMemberSummaryRepository).deleteAllByChallengeId(1L);
+        order.verify(challengeMemberRepository).deleteAllByChallengeId(1L);
+        order.verify(challengeRepository).deleteByIdDirectly(1L);
+        verify(challengeOutboxRepository, never()).save(any(ChallengeOutbox.class));
+    }
+
+    @Test
+    @DisplayName("챌린지탈퇴_하드삭제할챌린지에이미지가없으면_정리할키는null이다")
+    void leaveChallenge_hardDeleteWithoutImage_returnsNullKey() {
+        Challenge challenge = createChallenge(1L, "테스트 챌린지", true, null, ChallengeLifecycleStatus.WAITING);
+        ChallengeMember leader = createMember(challenge, 100L, ChallengeMemberRole.LEADER);
+        stubLeave(challenge, leader);
+        when(challengeMemberRepository.countByChallengeIdAndStatus(1L, MembershipStatus.ACTIVE)).thenReturn(1);
+
+        ChallengeLeaveResult result = challengeService.leaveChallenge(1L, 100L, null);
+
+        assertThat(result.hardDeleted()).isTrue();
+        assertThat(result.imageObjectKey()).isNull();
+    }
+
+    @Test
+    @DisplayName("챌린지탈퇴_방장이자기자신을지목하면_400이고_아무것도바꾸지않는다")
+    void leaveChallenge_designatesSelf_rejectedWithoutChange() {
+        Challenge challenge = createChallenge(1L, "테스트 챌린지", true, null, ChallengeLifecycleStatus.ACTIVE);
+        ChallengeMember leader = createMember(challenge, 100L, ChallengeMemberRole.LEADER);
+        stubLeave(challenge, leader);
+
+        assertRejectedWithoutChange(() -> challengeService.leaveChallenge(1L, 100L, 100L),
+                "자기 자신을 다음 방장으로 지목할 수 없습니다.", challenge, leader, ChallengeLifecycleStatus.ACTIVE);
+    }
+
+    @Test
+    @DisplayName("챌린지탈퇴_지목대상이활성멤버가아니면(없음·나감)_400이고_아무것도바꾸지않는다")
+    void leaveChallenge_designatesNonActiveMember_rejectedWithoutChange() {
+        Challenge challenge = createChallenge(1L, "테스트 챌린지", true, null, ChallengeLifecycleStatus.ACTIVE);
+        ChallengeMember leader = createMember(challenge, 100L, ChallengeMemberRole.LEADER);
+        stubLeave(challenge, leader);
+        when(challengeMemberRepository.findByChallengeIdAndUserIdAndStatus(1L, 999L, MembershipStatus.ACTIVE))
                 .thenReturn(Optional.empty());
 
-        challengeService.leaveChallenge(1L, 100L);
+        assertRejectedWithoutChange(() -> challengeService.leaveChallenge(1L, 100L, 999L),
+                "다음 방장은 이 챌린지의 다른 활성 멤버여야 합니다.", challenge, leader, ChallengeLifecycleStatus.ACTIVE);
+    }
 
-        assertThat(challenge.getStatus()).isEqualTo(ChallengeLifecycleStatus.ENDED);
+    @Test
+    @DisplayName("챌린지탈퇴_일반멤버가지목하면_400이고_탈퇴하지않는다")
+    void leaveChallenge_regularMemberDesignates_rejectedWithoutChange() {
+        Challenge challenge = createChallenge(1L, "테스트 챌린지", true, null, ChallengeLifecycleStatus.ACTIVE);
+        ChallengeMember member = createMember(challenge, 100L, ChallengeMemberRole.MEMBER);
+        stubLeave(challenge, member);
+
+        assertRejectedWithoutChange(() -> challengeService.leaveChallenge(1L, 100L, 200L),
+                "방장만 다음 방장을 지목할 수 있습니다.", challenge, member, ChallengeLifecycleStatus.ACTIVE);
+    }
+
+    @Test
+    @DisplayName("챌린지탈퇴_시작전혼자남은방장이지목하면_400이고_챌린지를지우지않는다")
+    void leaveChallenge_aloneLeaderDesignates_rejectedWithoutHardDelete() {
+        Challenge challenge = createChallenge(1L, "테스트 챌린지", true, null, ChallengeLifecycleStatus.WAITING);
+        ChallengeMember leader = createMember(challenge, 100L, ChallengeMemberRole.LEADER);
+        stubLeave(challenge, leader);
+        when(challengeMemberRepository.findByChallengeIdAndUserIdAndStatus(1L, 200L, MembershipStatus.ACTIVE))
+                .thenReturn(Optional.empty());
+
+        assertRejectedWithoutChange(() -> challengeService.leaveChallenge(1L, 100L, 200L),
+                "다음 방장은 이 챌린지의 다른 활성 멤버여야 합니다.", challenge, leader, ChallengeLifecycleStatus.WAITING);
+    }
+
+    private void stubLeave(Challenge challenge, ChallengeMember requester) {
+        when(challengeRepository.findByIdForUpdate(challenge.getId())).thenReturn(Optional.of(challenge));
+        when(challengeMemberRepository.findByChallengeIdAndUserIdAndStatus(
+                challenge.getId(), requester.getUserId(), MembershipStatus.ACTIVE)).thenReturn(Optional.of(requester));
+    }
+
+    private JsonNode savedLeftPayload() throws Exception {
         ArgumentCaptor<ChallengeOutbox> outboxCaptor = ArgumentCaptor.forClass(ChallengeOutbox.class);
         verify(challengeOutboxRepository).save(outboxCaptor.capture());
-        assertThat(outboxCaptor.getValue().getPayload()).contains("\"challengeStatus\":\"ACTIVE\"");
+        assertThat(outboxCaptor.getValue().getEventType()).isEqualTo("challenge.member.left");
+        return new ObjectMapper().readTree(outboxCaptor.getValue().getPayload());
+    }
+
+    private void verifyNoHardDelete() {
+        verify(challengeMemberRepository, never()).findAllLockedByChallengeId(any());
+        verify(challengeMemberSummaryRepository, never()).deleteAllByChallengeId(any());
+        verify(challengeMemberRepository, never()).deleteAllByChallengeId(any());
+        verify(challengeRepository, never()).deleteByIdDirectly(any());
+    }
+
+    private void assertRejectedWithoutChange(org.assertj.core.api.ThrowableAssert.ThrowingCallable call, String message,
+                                             Challenge challenge, ChallengeMember requester,
+                                             ChallengeLifecycleStatus expectedStatus) {
+        ChallengeMemberRole roleBefore = requester.getRole();
+        assertThatThrownBy(call)
+                .isInstanceOfSatisfying(BusinessException.class, exception ->
+                        assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED))
+                .hasMessage(message);
+        assertThat(requester.getStatus()).isEqualTo(MembershipStatus.ACTIVE);
+        assertThat(requester.getRole()).isEqualTo(roleBefore);
+        assertThat(challenge.getStatus()).isEqualTo(expectedStatus);
+        verify(challengeOutboxRepository, never()).save(any(ChallengeOutbox.class));
+        verify(challengeMemberRepository, never())
+                .findFirstByChallengeIdAndStatusAndRoleNotOrderByJoinedAtAscIdAsc(any(), any(), any());
+        verifyNoHardDelete();
     }
 
     private Challenge createChallenge(Long id,

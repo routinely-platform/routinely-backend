@@ -2,6 +2,7 @@ package com.routinely.challenge_service.application;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.routinely.challenge_service.application.dto.ChallengeLeaveResult;
 import com.routinely.challenge_service.application.dto.ChallengeListResult;
 import com.routinely.challenge_service.application.dto.ChallengeMemberResult;
 import com.routinely.challenge_service.application.dto.ChallengeResult;
@@ -23,8 +24,10 @@ import com.routinely.challenge_service.domain.member.MemberCountProjection;
 import com.routinely.challenge_service.domain.member.MembershipStatus;
 import com.routinely.challenge_service.domain.outbox.ChallengeOutbox;
 import com.routinely.challenge_service.domain.outbox.ChallengeOutboxRepository;
+import com.routinely.challenge_service.domain.summary.ChallengeMemberSummaryRepository;
 import com.routinely.challenge_service.infrastructure.kafka.KafkaTopic;
 import com.routinely.core.exception.BusinessException;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -49,6 +52,7 @@ import static com.routinely.core.exception.ErrorCode.INTERNAL_SERVER_ERROR;
 import static com.routinely.core.exception.ErrorCode.NOT_CHALLENGE_MEMBER;
 import static com.routinely.core.exception.ErrorCode.VALIDATION_FAILED;
 
+@Slf4j
 @Service
 @Transactional(readOnly = true)
 public class ChallengeService {
@@ -59,6 +63,7 @@ public class ChallengeService {
     private final ChallengeQueryRepository challengeQueryRepository;
     private final ChallengeMemberRepository challengeMemberRepository;
     private final ChallengeOutboxRepository challengeOutboxRepository;
+    private final ChallengeMemberSummaryRepository challengeMemberSummaryRepository;
     private final ObjectMapper objectMapper;
     private final Clock clock;
 
@@ -66,12 +71,14 @@ public class ChallengeService {
                             ChallengeQueryRepository challengeQueryRepository,
                             ChallengeMemberRepository challengeMemberRepository,
                             ChallengeOutboxRepository challengeOutboxRepository,
+                            ChallengeMemberSummaryRepository challengeMemberSummaryRepository,
                             ObjectMapper objectMapper,
                             Clock clock) {
         this.challengeRepository = challengeRepository;
         this.challengeQueryRepository = challengeQueryRepository;
         this.challengeMemberRepository = challengeMemberRepository;
         this.challengeOutboxRepository = challengeOutboxRepository;
+        this.challengeMemberSummaryRepository = challengeMemberSummaryRepository;
         this.objectMapper = objectMapper;
         this.clock = clock;
     }
@@ -210,33 +217,108 @@ public class ChallengeService {
         return ChallengeMemberResult.from(savedMember);
     }
 
+    /**
+     * 챌린지 탈퇴. 방장이면 "탈퇴 직전 상태 × 탈퇴 직전 활성 인원(방장 포함)"으로 갈린다 (#159).
+     *
+     * <ul>
+     *   <li>{@code WAITING} + 1명 → 하드 삭제. summary → members → challenges를 지우고 이벤트를 내지 않는다</li>
+     *   <li>{@code ACTIVE}·{@code ENDED} + 1명 → {@code end()} (현행)</li>
+     *   <li>2명 이상 → 지목한 멤버, 없으면 {@code joinedAt, id}가 가장 이른 멤버에게 승계</li>
+     * </ul>
+     *
+     * <p>지목 검증은 모든 변경보다 먼저 한다 — 실패하면 역할 · 멤버십 · Outbox가 그대로다.
+     * 반환되면 커밋된 것이다. 하드 삭제의 외부 자원(S3 · Redis)은 호출자가 커밋 뒤에 정리한다.
+     *
+     * @param newLeaderUserId 방장이 지목한 다음 방장. {@code null}이면 자동 승계
+     */
     @Transactional
-    public void leaveChallenge(Long challengeId, Long userId) {
-        // 시작 전이의 멤버 스냅샷과 겹치지 않도록 챌린지 행을 잠근다.
+    public ChallengeLeaveResult leaveChallenge(Long challengeId, Long userId, Long newLeaderUserId) {
+        // 참여 · 시작 전이 · 이미지 변경과 겹치지 않도록 챌린지 행을 잠근다.
         Challenge challenge = findChallengeByIdForUpdateOrThrow(challengeId);
         // 혼자 남은 방장 탈퇴의 end()보다 먼저 읽는다 — 소비자가 보는 것은 "탈퇴 시점의 단계"다.
         ChallengeLifecycleStatus statusAtLeave = challenge.getStatus();
 
-        ChallengeMember member = challengeMemberRepository
-                .findByChallengeIdAndUserIdAndStatus(challengeId, userId, MembershipStatus.ACTIVE)
+        ChallengeMember member = findActiveMembership(challengeId, userId)
                 .orElseThrow(() -> new BusinessException(NOT_CHALLENGE_MEMBER));
+        boolean isLeader = member.getRole() == ChallengeMemberRole.LEADER;
+        Optional<ChallengeMember> designated = validateDesignatedLeader(challengeId, userId, isLeader, newLeaderUserId);
 
-        if (member.getRole() == ChallengeMemberRole.LEADER) {
-            Optional<ChallengeMember> nextLeader = challengeMemberRepository
-                    .findFirstByChallengeIdAndStatusAndRoleNotOrderByJoinedAtAsc(
-                            challengeId, MembershipStatus.ACTIVE, ChallengeMemberRole.LEADER);
-
-            if (nextLeader.isPresent()) {
-                nextLeader.get().promoteToLeader();
-                member.demoteToMember();
-            } else {
-                challenge.end();
-            }
+        if (!isLeader) {
+            leaveAndSaveOutbox(challenge, member, statusAtLeave, null);
+            return ChallengeLeaveResult.left(challengeId);
         }
 
+        int activeCount = challengeMemberRepository.countByChallengeIdAndStatus(challengeId, MembershipStatus.ACTIVE);
+        if (activeCount == 1) {
+            if (statusAtLeave == ChallengeLifecycleStatus.WAITING) {
+                return hardDelete(challenge);
+            }
+            challenge.end();
+            leaveAndSaveOutbox(challenge, member, statusAtLeave, null);
+            return ChallengeLeaveResult.left(challengeId);
+        }
+
+        ChallengeMember nextLeader = designated.orElseGet(() -> challengeMemberRepository
+                .findFirstByChallengeIdAndStatusAndRoleNotOrderByJoinedAtAscIdAsc(
+                        challengeId, MembershipStatus.ACTIVE, ChallengeMemberRole.LEADER)
+                .orElseThrow(() -> new BusinessException(INTERNAL_SERVER_ERROR,
+                        "활성 멤버가 둘 이상인데 승계 후보가 없습니다. challengeId=" + challengeId)));
+        nextLeader.promoteToLeader();
+        member.demoteToMember();
+        leaveAndSaveOutbox(challenge, member, statusAtLeave, nextLeader.getUserId());
+        return ChallengeLeaveResult.left(challengeId);
+    }
+
+    /**
+     * 지목 규칙(#159 결정 3-A) — 값이 있으면 요청자가 방장이고, 대상이 자신이 아닌 활성 멤버여야 한다.
+     * 혼자 남은 방장이 지목하면 대상이 될 활성 멤버가 없으므로 여기서 걸린다.
+     */
+    private Optional<ChallengeMember> validateDesignatedLeader(Long challengeId, Long userId,
+                                                              boolean isLeader, Long newLeaderUserId) {
+        if (newLeaderUserId == null) {
+            return Optional.empty();
+        }
+        if (!isLeader) {
+            throw new BusinessException(VALIDATION_FAILED, "방장만 다음 방장을 지목할 수 있습니다.");
+        }
+        if (newLeaderUserId.equals(userId)) {
+            throw new BusinessException(VALIDATION_FAILED, "자기 자신을 다음 방장으로 지목할 수 없습니다.");
+        }
+        return Optional.of(findActiveMembership(challengeId, newLeaderUserId)
+                .orElseThrow(() -> new BusinessException(VALIDATION_FAILED,
+                        "다음 방장은 이 챌린지의 다른 활성 멤버여야 합니다.")));
+    }
+
+    /**
+     * 시작 전 · 방장 혼자인 챌린지를 지운다. 자식부터 지워야 FK에 걸리지 않는다.
+     *
+     * <p>멤버 행을 먼저 전부 잠근다 — 랭킹 처리기는 챌린지 행이 아니라 멤버 행을 잠근 채 summary를 INSERT한다.
+     * 잠그지 않으면 summary를 지운 뒤 처리기가 summary를 다시 넣고 커밋해 challenges DELETE가 FK 위반으로 실패한다.
+     * 처리기가 먼저 잡았으면 그 커밋을 기다린 뒤 지우므로 방금 생긴 summary까지 함께 지워진다.
+     */
+    private ChallengeLeaveResult hardDelete(Challenge challenge) {
+        Long challengeId = challenge.getId();
+        String imageObjectKey = challenge.getImageObjectKey();
+
+        // 결과는 쓰지 않는다 — SELECT ... FOR UPDATE로 멤버 행을 잠그는 것이 목적이다. 지우지 말 것.
+        // 랭킹 처리기는 summary를 쓰기 전에 항상 멤버 행부터 잠근다(lockMemberUnlessChallengeDeleted).
+        // 같은 행을 summary 삭제보다 먼저 잡아야 처리기가 그사이 summary를 넣지 못한다. 빼면 마지막 DELETE가
+        // fk_cms_challenge 위반으로 실패한다 — ChallengeLeaveConcurrencyTest.processorHoldsMemberLockFirst_*
+        challengeMemberRepository.findAllLockedByChallengeId(challengeId);
+        challengeMemberSummaryRepository.deleteAllByChallengeId(challengeId);
+        challengeMemberRepository.deleteAllByChallengeId(challengeId);
+        challengeRepository.deleteByIdDirectly(challengeId);
+
+        log.info("시작 전 빈 챌린지를 삭제했습니다. challengeId={}", challengeId);
+        return ChallengeLeaveResult.hardDeleted(challengeId, imageObjectKey);
+    }
+
+    private void leaveAndSaveOutbox(Challenge challenge, ChallengeMember member,
+                                    ChallengeLifecycleStatus statusAtLeave, Long newLeaderUserId) {
         LocalDateTime leftAt = now();
         member.leave(leftAt);
-        saveLeftOutbox(challengeId, userId, "LEFT", statusAtLeave, toEventOccurredAt(leftAt));
+        saveLeftOutbox(challenge, member.getUserId(), "LEFT", statusAtLeave, newLeaderUserId,
+                toEventOccurredAt(leftAt));
     }
 
     // TODO: v2 - joinByInviteCode(String inviteCode, Long userId): 초대 코드로 비공개 챌린지 참여
@@ -270,15 +352,18 @@ public class ChallengeService {
         );
     }
 
-    private void saveLeftOutbox(Long challengeId, Long userId, String reason,
-                                ChallengeLifecycleStatus statusAtLeave, String occurredAt) {
+    private void saveLeftOutbox(Challenge challenge, Long userId, String reason,
+                                ChallengeLifecycleStatus statusAtLeave, Long newLeaderUserId, String occurredAt) {
+        Long challengeId = challenge.getId();
         ChallengeMemberLeftEvent event = new ChallengeMemberLeftEvent(
                 UUID.randomUUID().toString(),
                 occurredAt,
                 challengeId,
                 userId,
                 reason,
-                statusAtLeave.name()
+                statusAtLeave.name(),
+                newLeaderUserId,
+                challenge.getTitle()
         );
         String payload = serializeEvent(event);
         String idempotencyKey = KafkaTopic.CHALLENGE_MEMBER_LEFT + ":" + challengeId + ":" + userId + ":" + occurredAt;

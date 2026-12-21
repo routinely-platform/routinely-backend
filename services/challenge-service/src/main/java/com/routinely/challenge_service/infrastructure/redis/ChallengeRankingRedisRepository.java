@@ -37,6 +37,11 @@ public class ChallengeRankingRedisRepository {
         redisTemplate.opsForZSet().remove(key(challengeId), String.valueOf(userId));
     }
 
+    /** 챌린지의 랭킹 키를 통째로 지운다 (DEL). 하드 삭제 커밋 뒤에만 부른다. */
+    public void deleteRanking(Long challengeId) {
+        redisTemplate.delete(key(challengeId));
+    }
+
     /** 인정 횟수 내림차순 상위 {@code limit}명을 점수와 함께 조회한다 (ZREVRANGE WITHSCORES). */
     public Set<TypedTuple<String>> findTopWithScores(Long challengeId, int limit) {
         return redisTemplate.opsForZSet()
