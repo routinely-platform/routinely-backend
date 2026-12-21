@@ -1,5 +1,8 @@
 package com.routinely.challenge_service.application;
 
+import com.routinely.challenge_service.domain.challenge.ChallengeRepository;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.routinely.challenge_service.domain.inbox.ChallengeInbox;
 import com.routinely.challenge_service.domain.inbox.ChallengeInboxRepository;
@@ -38,6 +41,7 @@ class ChallengeRankingInboxProcessorTest {
     private ChallengeMemberSummaryRepository summaryRepository;
     private ChallengeRankingRedisRepository rankingRedisRepository;
     private ChallengeRankingInboxProcessor processor;
+    private ChallengeRepository challengeRepository;
     private com.routinely.challenge_service.domain.member.ChallengeMemberRepository memberRepository;
     private com.routinely.challenge_service.domain.member.ChallengeMember member;
 
@@ -51,8 +55,10 @@ class ChallengeRankingInboxProcessorTest {
         member = mock(com.routinely.challenge_service.domain.member.ChallengeMember.class);
         when(member.getStatus()).thenReturn(com.routinely.challenge_service.domain.member.MembershipStatus.ACTIVE);
         when(memberRepository.findLockedByChallengeIdAndUserId(CHALLENGE_ID, USER_ID)).thenReturn(Optional.of(member));
-        processor = new ChallengeRankingInboxProcessor(
-                inboxRepository, summaryRepository, rankingRedisRepository, memberRepository, new ObjectMapper(), clock);
+        challengeRepository = mock(ChallengeRepository.class);
+        when(challengeRepository.existsById(CHALLENGE_ID)).thenReturn(true);
+        processor = new ChallengeRankingInboxProcessor(inboxRepository, summaryRepository, rankingRedisRepository,
+                memberRepository, challengeRepository, new ObjectMapper(), clock);
     }
 
     @Test
@@ -160,7 +166,7 @@ class ChallengeRankingInboxProcessorTest {
     }
 
     @Test
-    @DisplayName("member.left의 멤버 행이 없으면 예외를 던져 재시도 대상으로 남긴다")
+    @DisplayName("member.left의 멤버 행이 없는데 챌린지는 있으면 예외를 던져 재시도 대상으로 남긴다")
     void processMemberLeft_whenMemberMissing_throws() {
         when(memberRepository.findLockedByChallengeIdAndUserId(CHALLENGE_ID, USER_ID)).thenReturn(Optional.empty());
         ChallengeInbox inbox = receivedInbox(KafkaTopic.CHALLENGE_MEMBER_LEFT, leftPayload("evt-left", "ACTIVE"));
@@ -169,6 +175,75 @@ class ChallengeRankingInboxProcessorTest {
         assertThatThrownBy(() -> processor.processInbox(1L)).isInstanceOf(BusinessException.class);
         org.mockito.Mockito.verifyNoInteractions(rankingRedisRepository);
         assertThat(inbox.getStatus()).isEqualTo(InboxStatus.RECEIVED);
+    }
+
+    // ── #159 삭제된 챌린지의 늦은 이벤트 · left 페이로드 호환 ──
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {KafkaTopic.CHALLENGE_MEMBER_JOINED, KafkaTopic.CHALLENGE_MEMBER_LEFT,
+            KafkaTopic.ROUTINE_EXECUTION_COMPLETED, KafkaTopic.ROUTINE_EXECUTION_CANCELLED})
+    @DisplayName("멤버도 챌린지도 없으면(하드 삭제됨) 할 일 없이 PROCESSED로 끝낸다")
+    void process_whenChallengeHardDeleted_marksProcessedWithoutSideEffects(String eventType) {
+        when(memberRepository.findLockedByChallengeIdAndUserId(CHALLENGE_ID, USER_ID)).thenReturn(Optional.empty());
+        when(challengeRepository.existsById(CHALLENGE_ID)).thenReturn(false);
+        ChallengeInbox inbox = receivedInbox(eventType, payloadOf(eventType));
+        when(inboxRepository.findById(1L)).thenReturn(Optional.of(inbox));
+
+        processor.processInbox(1L);
+
+        assertThat(inbox.getStatus()).isEqualTo(InboxStatus.PROCESSED);
+        verify(summaryRepository, never()).save(org.mockito.ArgumentMatchers.any());
+        org.mockito.Mockito.verifyNoInteractions(rankingRedisRepository);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {KafkaTopic.CHALLENGE_MEMBER_JOINED, KafkaTopic.ROUTINE_EXECUTION_COMPLETED,
+            KafkaTopic.ROUTINE_EXECUTION_CANCELLED})
+    @DisplayName("챌린지는 있는데 멤버만 없으면 지금처럼 예외를 던져 재시도 대상으로 남긴다")
+    void process_whenOnlyMemberMissing_throws(String eventType) {
+        when(memberRepository.findLockedByChallengeIdAndUserId(CHALLENGE_ID, USER_ID)).thenReturn(Optional.empty());
+        ChallengeInbox inbox = receivedInbox(eventType, payloadOf(eventType));
+        when(inboxRepository.findById(1L)).thenReturn(Optional.of(inbox));
+
+        assertThatThrownBy(() -> processor.processInbox(1L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("랭킹 멤버를 찾을 수 없습니다.");
+        assertThat(inbox.getStatus()).isEqualTo(InboxStatus.RECEIVED);
+        org.mockito.Mockito.verifyNoInteractions(rankingRedisRepository);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            // #159 이전 — 두 키가 없다
+            """
+            {"eventId":"e","occurredAt":"2026-06-30T00:00:00Z","challengeId":7,"userId":42,"reason":"LEFT","challengeStatus":"ACTIVE"}""",
+            // 승계 없음 — null
+            """
+            {"eventId":"e","occurredAt":"2026-06-30T00:00:00Z","challengeId":7,"userId":42,"reason":"LEFT","challengeStatus":"ACTIVE","newLeaderUserId":null,"challengeName":"5km 러닝"}""",
+            // 승계 있음 — 값
+            """
+            {"eventId":"e","occurredAt":"2026-06-30T00:00:00Z","challengeId":7,"userId":42,"reason":"LEFT","challengeStatus":"ACTIVE","newLeaderUserId":43,"challengeName":"5km 러닝"}"""
+    })
+    @DisplayName("member.left는 옛 형식 · null · 값이 든 형식 모두 같은 규칙으로 ZSET에서 뺀다")
+    void processMemberLeft_acceptsOldNullAndValuedPayloads(String payload) {
+        when(member.getStatus()).thenReturn(com.routinely.challenge_service.domain.member.MembershipStatus.LEFT);
+        ChallengeInbox inbox = receivedInbox(KafkaTopic.CHALLENGE_MEMBER_LEFT, payload);
+        when(inboxRepository.findById(1L)).thenReturn(Optional.of(inbox));
+
+        processor.processInbox(1L);
+
+        verify(rankingRedisRepository).remove(CHALLENGE_ID, USER_ID);
+        assertThat(inbox.getStatus()).isEqualTo(InboxStatus.PROCESSED);
+    }
+
+    private static String payloadOf(String eventType) {
+        return switch (eventType) {
+            case KafkaTopic.CHALLENGE_MEMBER_JOINED -> joinedPayload("evt-late");
+            case KafkaTopic.CHALLENGE_MEMBER_LEFT -> leftPayload("evt-late", "WAITING");
+            default -> """
+                    {"eventId":"evt-late","occurredAt":"2026-06-30T00:00:00Z","challengeId":7,"userId":42,
+                     "acceptedCount":1,"reachedAt":"2026-06-29T00:00:00Z","revision":1}""";
+        };
     }
 
     @Test
