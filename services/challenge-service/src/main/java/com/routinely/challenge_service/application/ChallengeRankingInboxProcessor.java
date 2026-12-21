@@ -180,6 +180,10 @@ public class ChallengeRankingInboxProcessor {
      * <p>챌린지도 없으면 시작 전 빈 챌린지가 하드 삭제된 것이다 — 챌린지 ID는 재사용되지 않고 하드 삭제 경로는
      * 그것 하나뿐이다. 삭제 전에 적재된 이벤트가 늦게 온 정상 흐름이므로 할 일 없이 PROCESSED로 끝낸다.
      * 챌린지는 있는데 멤버만 없으면 진짜 이상이라 지금처럼 실패로 남긴다.
+     *
+     * <p><b>잠금 순서 계약:</b> summary를 쓰는 경로는 반드시 이 메서드로 멤버 행을 먼저 잠근 뒤에 쓴다.
+     * 하드 삭제({@code ChallengeService.hardDelete})가 같은 멤버 행을 summary 삭제보다 먼저 잠가 이 처리기와 줄을 서는 데
+     * 이 순서에 기대고 있다. 멤버 행을 잠그지 않고 summary를 쓰는 경로를 만들면 하드 삭제가 FK 위반으로 깨진다.
      */
     private Optional<ChallengeMember> lockMemberUnlessChallengeDeleted(String eventType, Long challengeId, Long userId) {
         Optional<ChallengeMember> member = memberRepository.findLockedByChallengeIdAndUserId(challengeId, userId);

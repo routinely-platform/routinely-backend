@@ -300,6 +300,10 @@ public class ChallengeService {
         Long challengeId = challenge.getId();
         String imageObjectKey = challenge.getImageObjectKey();
 
+        // 결과는 쓰지 않는다 — SELECT ... FOR UPDATE로 멤버 행을 잠그는 것이 목적이다. 지우지 말 것.
+        // 랭킹 처리기는 summary를 쓰기 전에 항상 멤버 행부터 잠근다(lockMemberUnlessChallengeDeleted).
+        // 같은 행을 summary 삭제보다 먼저 잡아야 처리기가 그사이 summary를 넣지 못한다. 빼면 마지막 DELETE가
+        // fk_cms_challenge 위반으로 실패한다 — ChallengeLeaveConcurrencyTest.processorHoldsMemberLockFirst_*
         challengeMemberRepository.findAllLockedByChallengeId(challengeId);
         challengeMemberSummaryRepository.deleteAllByChallengeId(challengeId);
         challengeMemberRepository.deleteAllByChallengeId(challengeId);
