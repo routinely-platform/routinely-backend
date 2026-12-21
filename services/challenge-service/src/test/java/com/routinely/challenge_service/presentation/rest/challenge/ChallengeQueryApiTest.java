@@ -13,6 +13,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.routinely.challenge_service.application.ChallengeCreationService;
 import com.routinely.challenge_service.application.ChallengeImageService;
+import com.routinely.challenge_service.application.ChallengeLeaveService;
 import com.routinely.challenge_service.application.ChallengeRankingService;
 import com.routinely.challenge_service.application.ChallengeService;
 import com.routinely.challenge_service.application.dto.ChallengeListResult;
@@ -57,6 +58,7 @@ class ChallengeQueryApiTest {
     @MockitoBean ChallengeCreationService challengeCreationService;
     @MockitoBean ChallengeRankingService challengeRankingService;
     @MockitoBean ChallengeImageService challengeImageService;
+    @MockitoBean ChallengeLeaveService challengeLeaveService;
 
     @BeforeEach
     void stubs() {

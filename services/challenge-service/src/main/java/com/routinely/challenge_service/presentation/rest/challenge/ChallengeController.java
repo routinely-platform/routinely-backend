@@ -2,6 +2,7 @@ package com.routinely.challenge_service.presentation.rest.challenge;
 
 import com.routinely.challenge_service.application.ChallengeCreationService;
 import com.routinely.challenge_service.application.ChallengeImageService;
+import com.routinely.challenge_service.application.ChallengeLeaveService;
 import com.routinely.challenge_service.application.ChallengeRankingService;
 import com.routinely.challenge_service.application.ChallengeService;
 import com.routinely.challenge_service.application.dto.ChallengeImageUploadCommand;
@@ -12,6 +13,7 @@ import com.routinely.challenge_service.application.dto.ChallengeResult;
 import com.routinely.challenge_service.domain.challenge.ChallengeSearchCondition;
 import com.routinely.challenge_service.domain.challenge.MyChallengeSearchCondition;
 import com.routinely.challenge_service.presentation.rest.challenge.dto.request.CreateChallengeRequest;
+import com.routinely.challenge_service.presentation.rest.challenge.dto.request.LeaveChallengeRequest;
 import com.routinely.challenge_service.presentation.rest.challenge.dto.request.UpdateChallengeRequest;
 import com.routinely.challenge_service.presentation.rest.challenge.dto.response.ChallengeDetailResponse;
 import com.routinely.challenge_service.presentation.rest.challenge.dto.response.ChallengeListResponse;
@@ -58,15 +60,18 @@ public class ChallengeController {
     private final ChallengeCreationService challengeCreationService;
     private final ChallengeRankingService challengeRankingService;
     private final ChallengeImageService challengeImageService;
+    private final ChallengeLeaveService challengeLeaveService;
 
     public ChallengeController(ChallengeService challengeService,
                                ChallengeCreationService challengeCreationService,
                                ChallengeRankingService challengeRankingService,
-                               ChallengeImageService challengeImageService) {
+                               ChallengeImageService challengeImageService,
+                               ChallengeLeaveService challengeLeaveService) {
         this.challengeService = challengeService;
         this.challengeCreationService = challengeCreationService;
         this.challengeRankingService = challengeRankingService;
         this.challengeImageService = challengeImageService;
+        this.challengeLeaveService = challengeLeaveService;
     }
 
     @PostMapping
@@ -179,13 +184,18 @@ public class ChallengeController {
     }
 
     @PostMapping("/{challengeId}/members/me/leave")
+    @ApiErrorCode(value = ErrorCode.VALIDATION_FAILED,
+            reason = "newLeaderUserId를 보냈는데 요청자가 방장이 아니거나, 대상이 자기 자신이거나, 다른 활성 멤버가 아니다")
     @ApiErrorCode(ErrorCode.CHALLENGE_NOT_FOUND)
     @ApiErrorCode(ErrorCode.NOT_CHALLENGE_MEMBER)
     public ResponseEntity<ApiResponse<Void>> leaveChallenge(
             @RequestHeader(HeaderConstants.USER_ID) Long userId,
-            @PathVariable Long challengeId) {
+            @PathVariable Long challengeId,
+            // 본문은 선택이다 — 없으면 자동 승계(가장 이른 참여). 시작 전 · 방장 혼자면 챌린지가 삭제된다.
+            @RequestBody(required = false) LeaveChallengeRequest request) {
 
-        challengeService.leaveChallenge(challengeId, userId);
+        Long newLeaderUserId = request == null ? null : request.newLeaderUserId();
+        challengeLeaveService.leave(challengeId, userId, newLeaderUserId);
         return ResponseEntity.ok(ApiResponse.ok("챌린지에서 탈퇴되었습니다.", null));
     }
 
