@@ -70,20 +70,20 @@ protobuf {
 Spring Initializr에서 "Spring gRPC Server" / "Spring gRPC Client" 선택 → 버전은 Spring Boot BOM 자동 관리.
 
 ```gradle
-// gRPC 서버 역할인 서비스 (challenge-service, routine-service)
+// gRPC 서버 역할인 서비스 (challenge-service, routine-service, user-service)
 dependencies {
     implementation project(':libs:proto')
     implementation 'org.springframework.grpc:spring-grpc-server-spring-boot-starter'
 }
 
-// gRPC 클라이언트 역할인 서비스 (chat-service, routine-service)
+// gRPC 클라이언트 역할인 서비스 (challenge-service, chat-service, routine-service)
 dependencies {
     implementation project(':libs:proto')
     implementation 'org.springframework.grpc:spring-grpc-client-spring-boot-starter'
 }
 ```
 
-> routine-service는 서버 + 클라이언트 둘 다 추가한다.
+> routine-service · challenge-service는 서버 + 클라이언트 둘 다 추가한다.
 
 ---
 

@@ -25,6 +25,9 @@ RoutineService ────────────→ ChallengeService
 
 ChallengeService ──────────→ RoutineService
                             (ListCategories — Redis 캐싱)
+
+ChallengeService ──────────→ UserService
+                            (GetUsers — 캐시 없음)
 ```
 
 | Caller | Server | RPC | 호출 시점 |
@@ -32,9 +35,10 @@ ChallengeService ──────────→ RoutineService
 | NotificationService | RoutineService | `CheckNotificationDue` | **알림 발송 직전 판정** — 빈도형 목표 달성 · 마감 대상 여부 (ADR-0045, 신설 예정) |
 | RoutineService | ChallengeService | `GetChallengeContext` | 챌린지 루틴 실행 완료 처리 전 유효성 검증 |
 | ChallengeService | RoutineService | `ListCategories` | 챌린지 생성 시 categoryCode 유효성 검증 (Redis TTL 24h 캐싱) |
+| ChallengeService | UserService | `GetUsers` | 랭킹 · 멤버 목록 응답에 닉네임 · 이미지를 붙일 때 (요청마다 배치 1회, #153) |
 
 > **ChatService는 멤버 판정에 gRPC를 쓰지 않는다**(2026-09-13, ADR-0046) — 이벤트로 동기화한 로컬 `chat_room_members`로 한다.
-> 발신자 닉네임은 user-service `GetUsers`(#153, 예정)를 부른다 — 챌린지 서비스에 묻는 호출은 없다.
+> 발신자 닉네임은 user-service `GetUsers`(#153)를 부른다(채팅 쪽 호출은 미구현) — 챌린지 서비스에 묻는 호출은 없다.
 >
 > `CheckNotificationDue` 판정에는 **지정형 리마인더도 포함된다** — 그날 이미 했으면 보내지 않는다(`policies.md` §8, 2026-09-13).
 
@@ -129,6 +133,59 @@ message GetChallengeContextRequest {
 message GetChallengeContextResponse {
   ChallengeLifecycleStatus challenge_status = 1;
   bool                     is_member_active = 2; // 해당 사용자가 ACTIVE 멤버인지
+}
+```
+
+---
+
+### `user_service.proto`
+
+UserService가 gRPC 서버로 동작한다.
+
+```protobuf
+syntax = "proto3";
+
+package routinely.user.v1;
+
+option java_multiple_files = true;
+option java_package = "com.routinely.proto.user";
+option java_outer_classname = "UserServiceProto";
+
+// 사용자 조회 결과의 상태. RPC 실패는 여기 담지 않고 gRPC Status로 나간다.
+enum UserStatus {
+  USER_STATUS_UNSPECIFIED = 0;
+  ACTIVE    = 1; // 활성 사용자
+  WITHDRAWN = 2; // 탈퇴한 사용자 — 닉네임 · 이미지를 싣지 않는다
+  NOT_FOUND = 3; // user-service에 없는 ID — 호출한 쪽 데이터 이상
+}
+
+service UserGrpcService {
+  // ChallengeService → UserService
+  // 여러 사용자의 닉네임 · 프로필 이미지를 한 번에 조회한다.
+  //
+  // - 빈 목록: OK + 빈 응답
+  // - 중복 ID: 제거하고 한 번만 돌려준다
+  // - 0 이하 ID: INVALID_ARGUMENT (요청 전체 거절)
+  // - 상한: 중복 제거 후 100명. 넘으면 INVALID_ARGUMENT — 호출하는 쪽이 나눠 부른다
+  // - 순서: 보장하지 않는다. user_id로 찾는다
+  // - 요청한 ID는 (중복 제거 후) 빠짐없이 한 항목씩 돌려준다
+  rpc GetUsers(GetUsersRequest) returns (GetUsersResponse);
+}
+
+// ── GetUsers ───────────────────────────────────────────────────────
+message GetUsersRequest {
+  repeated int64 user_ids = 1;
+}
+
+message UserSummary {
+  int64           user_id           = 1;
+  UserStatus      status            = 2;
+  optional string nickname          = 3; // ACTIVE일 때만 있다
+  optional string profile_image_url = 4; // ACTIVE이고 이미지를 등록했을 때만 있다
+}
+
+message GetUsersResponse {
+  repeated UserSummary users = 1;
 }
 ```
 
@@ -237,6 +294,44 @@ RoutineService (루틴 실행 완료 요청 수신)
 
 ---
 
+### `GetUsers`
+
+**호출자**: ChallengeService (#153). 피드 작성자(#59) · 채팅 발신자(#72 · #73)도 이 RPC를 쓸 예정이다.
+
+**계약**
+
+| 입력 | 결과 |
+|---|---|
+| 빈 목록 | `OK` + 빈 응답 |
+| 중복 ID | 제거하고 한 번만 돌려준다 |
+| 0 이하 ID가 하나라도 있음 | `INVALID_ARGUMENT` — 요청 전체 거절 |
+| 중복 제거 후 100명 초과 | `INVALID_ARGUMENT` — 호출하는 쪽이 나눠 부른다 |
+
+- 응답 순서는 보장하지 않는다. `user_id`로 찾는다
+- 요청한 ID는 (중복 제거 후) 빠짐없이 한 항목씩 돌아온다
+
+| 사용자 | `status` | `nickname` | `profile_image_url` |
+|---|---|---|---|
+| 활성 | `ACTIVE` | 있음 | 등록했으면 있음, 아니면 필드 없음 |
+| 탈퇴 | `WITHDRAWN` | 필드 없음 | 필드 없음 |
+| 없는 ID | `NOT_FOUND` | 필드 없음 | 필드 없음 |
+
+> 탈퇴는 정상이고 없는 ID는 호출한 쪽의 데이터 이상이라 나눈다. 화면 문구("탈퇴한 사용자")는 서버가 채우지 않는다.
+
+**호출 측 구현** — `challenge-service` `infrastructure/grpc/UserServiceGrpcClient`
+
+- deadline **1s** + 서킷 브레이커 `user-service-cb`(COUNT_BASED 10 · 최소 5 · 실패율 50% · OPEN 10s · timelimiter 5s). 재시도 없음.
+  게이트웨이의 challenge-service 한도가 3초라 DB · Redis 조회 몫을 남긴다
+- **캐시 없음** — 최대 정원 20명을 기본 키로 한 번에 읽어 비용이 작고, 캐시는 옛 이름 · 탈퇴 반영 지연을 만든다.
+  부하 테스트에서 이름 조회가 병목으로 측정되면 다시 본다
+- **Fail Open** — 호출 실패 · 서킷 OPEN이면 그 응답의 이름이 전부 비고(`nickname: null`, `withdrawn: false`) 본문은 `200`이다.
+  정합성이 걸린 `GetChallengeContext`(Fail Closed)와 반대다. 실패를 탈퇴로 표시하지 않는다
+- `NOT_FOUND`는 경고 로그를 남기고 이름만 비운다
+- 호출 위치는 **트랜잭션 밖 파사드** `ChallengeProfileQueryService`(`Propagation.NEVER`)다
+- 채널 주소: `USER_SERVICE_HOST` · `USER_SERVICE_GRPC_PORT`(기본 9081)
+
+---
+
 ## 오류 처리
 
 gRPC 호출 실패 시 gRPC Status Code를 사용한다.
@@ -247,6 +342,8 @@ gRPC 호출 실패 시 gRPC Status Code를 사용한다.
 | 챌린지 없음 | `NOT_FOUND` | HTTP 404 반환 (서킷 실패로 세지 않는다) |
 | 내부 오류 | `INTERNAL` | `GetChallengeContext`: HTTP 503 (Fail Closed, 서킷 실패로 센다) |
 | 타임아웃 | `DEADLINE_EXCEEDED` | HTTP 503 (Fail Closed, 서킷 실패로 센다) |
+| `GetUsers` 잘못된 요청 | `INVALID_ARGUMENT` | 이름 없이 HTTP 200 (Fail Open) |
+| `GetUsers` 내부 오류 · 타임아웃 · 연결 실패 | `INTERNAL` · `DEADLINE_EXCEEDED` · `UNAVAILABLE` | 이름 없이 HTTP 200 (Fail Open, 서킷 실패로 센다) |
 
 > 비즈니스 판단(멤버 아님, 챌린지 종료 등)은 gRPC Status가 아닌
 > 응답 필드(`is_active_member`, `challenge_status`)로 전달한다.
@@ -263,4 +360,4 @@ gRPC 호출 실패 시 gRPC Status Code를 사용한다.
 | chat-service | 8084 | 9084 |
 | notification-service | 8085 | 9085 |
 
-gRPC 포트는 HTTP 포트 + 1000으로 통일한다.
+gRPC 포트는 HTTP 포트 + 1000으로 통일한다. 모두 내부 통신 전용이며 외부 포트나 게이트웨이 라우트로 열지 않는다(ADR-0019).
