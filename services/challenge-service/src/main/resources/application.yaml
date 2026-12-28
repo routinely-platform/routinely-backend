@@ -90,6 +90,9 @@ resilience4j:
       # challenge → user 이름 조회 gRPC 호출 보호 (#153)
       user-service-cb:
         baseConfig: default
+      # 랭킹 조회의 Redis 접근 보호 — 열리면 바로 DB로 내려간다 (#153)
+      ranking-redis-cb:
+        baseConfig: default
   timelimiter:
     configs:
       default:
@@ -100,6 +103,11 @@ resilience4j:
         baseConfig: default
       user-service-cb:
         baseConfig: default
+      ranking-redis-cb:
+        # 연결을 만드는 락에서 기다리는 시간까지 포함한 한도. 명령 타임아웃(200ms)은 락 대기를 제한하지 못한다
+        timeoutDuration: 200ms
+        # 만들던 연결은 끝까지 만들어 다음 조회가 쓰게 한다
+        cancelRunningFuture: false
 
 # 파일 저장(S3) — 챌린지 대표 이미지 업로드용 (#142)
 routinely:

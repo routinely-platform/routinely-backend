@@ -40,7 +40,13 @@ import java.net.ServerSocket;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -76,6 +82,7 @@ class ChallengeUserNameApiTest {
     /** 게이트웨이의 challenge-service 응답 한도 */
     private static final Duration GATEWAY_LIMIT = Duration.ofSeconds(3);
     private static final String CIRCUIT_BREAKER = "user-service-cb";
+    private static final String RANKING_REDIS_CIRCUIT_BREAKER = "ranking-redis-cb";
     private static final LocalDateTime JOINED = LocalDateTime.of(2026, 6, 1, 9, 0);
 
     private static final long LEADER = 1L;
@@ -115,6 +122,7 @@ class ChallengeUserNameApiTest {
     void setUp() {
         mvc = MockMvcBuilders.webAppContextSetup(webApplicationContext).build();
         circuitBreakers.circuitBreaker(CIRCUIT_BREAKER).reset();
+        circuitBreakers.circuitBreaker(RANKING_REDIS_CIRCUIT_BREAKER).reset();
         USER_SERVICE.reset();
         USER_SERVICE.active(LEADER, "방장", "https://cdn.test/leader.png");
         USER_SERVICE.active(FIRST, "첫째", null);
@@ -267,6 +275,30 @@ class ChallengeUserNameApiTest {
 
         USER_SERVICE.mode(Mode.NORMAL);
         ranking(id, LEADER, 3).andExpect(jsonPath("$.data.rankings[*].nickname", contains("방장", "첫째", "둘째")));
+    }
+
+    @Test
+    @DisplayName("Redis와 user-service가 함께 멈춘 채 랭킹 20건이 동시에 와도 모두 3초 안에 200이다")
+    void ranking_concurrentRequestsWhileHanging_allWithinGatewayLimit() throws Exception {
+        long id = challengeWithThreeMembers();
+        USER_SERVICE.mode(Mode.HANG);
+        int requests = 20;
+        CountDownLatch start = new CountDownLatch(1);
+
+        try (ExecutorService executor = Executors.newFixedThreadPool(requests)) {
+            List<Future<Duration>> elapsed = IntStream.range(0, requests).mapToObj(i -> executor.submit(() -> {
+                start.await();
+                long startedAt = System.nanoTime();
+                ranking(id, LEADER, 3).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.totalMembers").value(3));
+                return Duration.ofNanos(System.nanoTime() - startedAt);
+            })).toList();
+            start.countDown();
+
+            for (Future<Duration> future : elapsed) {
+                assertThat(future.get()).isLessThan(GATEWAY_LIMIT);
+            }
+        }
     }
 
     @Test

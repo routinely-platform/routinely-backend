@@ -11,6 +11,8 @@
 libs/proto              → .proto 정의 + 컴파일된 스텁 (모든 서비스가 참조)
 services/challenge-service  → spring-grpc-server-spring-boot-starter (서버)
 services/routine-service    → spring-grpc-server-spring-boot-starter (서버)
+services/user-service       → spring-grpc-server-spring-boot-starter (서버)
+services/challenge-service  → spring-grpc-client-spring-boot-starter (클라이언트)
 services/notification-service → spring-grpc-client-spring-boot-starter (클라이언트 — ADR-0045)
 services/routine-service    → spring-grpc-client-spring-boot-starter (클라이언트)
 ```
@@ -18,7 +20,8 @@ services/routine-service    → spring-grpc-client-spring-boot-starter (클라�
 gRPC 호출 관계 (ADR-0007):
 - `notification-service` → `routine-service` : `CheckNotificationDue` (ADR-0045, 신설 예정)
 - `challenge-service` → `routine-service` : `ListCategories`
-- chat-service는 gRPC를 쓰지 않는다 — 멤버 판정은 로컬 표(ADR-0046). 아래 예제의 `CheckMembership` 클라이언트 코드는 **작성법 예시**로 남긴다
+- `challenge-service` → `user-service` : `GetUsers` (#153)
+- chat-service는 멤버 판정에 gRPC를 쓰지 않는다 — 로컬 표로 한다(ADR-0046). 발신자 닉네임만 `user-service` `GetUsers`를 부른다(채팅 쪽 호출은 미구현). 아래 예제의 `CheckMembership` 클라이언트 코드는 **작성법 예시**로 남긴다
 - `routine-service` → `challenge-service` : `GetChallengeContext`
 
 ---

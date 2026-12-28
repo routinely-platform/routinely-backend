@@ -1,6 +1,8 @@
 package com.routinely.challenge_service.infrastructure.config;
 
 import com.routinely.challenge_service.infrastructure.redis.ChallengeRankingRedisRepository;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.github.resilience4j.timelimiter.TimeLimiterRegistry;
 import net.javacrumbs.shedlock.core.LockConfiguration;
 import net.javacrumbs.shedlock.core.LockProvider;
 import org.junit.jupiter.api.DisplayName;
@@ -8,6 +10,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.cloud.circuitbreaker.resilience4j.Resilience4JCircuitBreakerFactory;
+import org.springframework.cloud.client.circuitbreaker.CircuitBreakerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -30,7 +34,10 @@ class RankingReadRedisConfigTest {
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(DataRedisAutoConfiguration.class))
-            .withUserConfiguration(RankingReadRedisConfig.class, ShedLockConfig.class, ChallengeRankingRedisRepository.class);
+            .withUserConfiguration(RankingReadRedisConfig.class, ShedLockConfig.class, ChallengeRankingRedisRepository.class)
+            // 여기서는 연결의 타임아웃만 본다. TimeLimiter(기본 1초)가 먼저 끊지 않는다
+            .withBean(CircuitBreakerFactory.class, () -> new Resilience4JCircuitBreakerFactory(
+                    CircuitBreakerRegistry.ofDefaults(), TimeLimiterRegistry.ofDefaults(), null));
 
     @Test
     @DisplayName("Boot 기본 Redis 빈이 그대로 남고 타임아웃은 60초다. 랭킹 조회 연결만 200ms다")

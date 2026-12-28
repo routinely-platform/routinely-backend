@@ -20,6 +20,9 @@ import java.time.Duration;
  * 그 경로에 닿기 전에 게이트웨이가 3초에 끊는다. 반대로 하루 한 번 자정에 도는 상태 전이의 ShedLock과 랭킹 반영은
  * 짧게 포기하면 손해라 기본 연결을 그대로 쓴다.
  *
+ * <p>이 타임아웃은 연결 시도와 명령에만 걸린다. 연결을 만드는 락에서 기다리는 시간은
+ * {@code ChallengeRankingRedisRepository}의 TimeLimiter가 제한한다.
+ *
  * <p>{@code defaultCandidate = false} — 이름을 지정한 곳에만 주입되고, Boot 기본 Redis 빈의 자동 구성을 막지 않는다.
  */
 @Configuration
