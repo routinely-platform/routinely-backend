@@ -4,6 +4,7 @@ plugins {
 
 ext {
 	set('springCloudVersion', "2025.1.1")
+	set('springGrpcVersion', "1.0.2")
 }
 
 dependencies {
@@ -14,6 +15,9 @@ dependencies {
 	implementation project(':libs:common-jpa')
 	implementation project(':libs:common-observability')
 	implementation project(':libs:common-storage')
+	implementation project(':libs:proto')
+	implementation 'io.grpc:grpc-services'
+	implementation 'org.springframework.grpc:spring-grpc-server-spring-boot-starter'
 	implementation 'org.springframework.cloud:spring-cloud-starter-netflix-eureka-client'
 	runtimeOnly 'org.postgresql:postgresql'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
@@ -21,6 +25,7 @@ dependencies {
 	testRuntimeOnly 'com.h2database:h2'
 	testImplementation testFixtures(project(':libs:common-core'))
 	testImplementation 'org.springframework.boot:spring-boot-data-jpa-test'
+	testImplementation 'org.springframework.grpc:spring-grpc-test'
 	testImplementation 'org.springframework.boot:spring-boot-testcontainers'
 	testImplementation 'org.testcontainers:testcontainers-jdbc'
 	testImplementation 'org.testcontainers:testcontainers-postgresql'
@@ -34,5 +39,6 @@ dependencies {
 dependencyManagement {
 	imports {
 		mavenBom "org.springframework.cloud:spring-cloud-dependencies:${springCloudVersion}"
+		mavenBom "org.springframework.grpc:spring-grpc-dependencies:${springGrpcVersion}"
 	}
 }
