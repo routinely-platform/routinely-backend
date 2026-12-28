@@ -108,6 +108,26 @@
         },
         "type" : "object"
       },
+      "ApiResponseListChallengeMemberListItemResponse" : {
+        "properties" : {
+          "data" : {
+            "items" : {
+              "$ref" : "#/components/schemas/ChallengeMemberListItemResponse"
+            },
+            "type" : "array"
+          },
+          "errorCode" : {
+            "type" : "string"
+          },
+          "message" : {
+            "type" : "string"
+          },
+          "success" : {
+            "type" : "boolean"
+          }
+        },
+        "type" : "object"
+      },
       "ApiResponseVoid" : {
         "properties" : {
           "data" : { },
@@ -218,6 +238,40 @@
           "totalPages" : {
             "format" : "int32",
             "type" : "integer"
+          }
+        },
+        "type" : "object"
+      },
+      "ChallengeMemberListItemResponse" : {
+        "properties" : {
+          "joinedAt" : {
+            "format" : "date-time",
+            "type" : "string"
+          },
+          "nickname" : {
+            "description" : "탈퇴했거나 이름을 가져오지 못했으면 null",
+            "type" : [ "string", "null" ]
+          },
+          "profileImageUrl" : {
+            "description" : "등록하지 않았거나 이름이 null인 경우 null",
+            "type" : [ "string", "null" ]
+          },
+          "role" : {
+            "enum" : [ "LEADER", "MEMBER" ],
+            "type" : "string"
+          },
+          "status" : {
+            "description" : "멤버십 상태. 활성 멤버만 돌려주므로 항상 ACTIVE",
+            "enum" : [ "ACTIVE", "LEFT", "EXPELLED" ],
+            "type" : "string"
+          },
+          "userId" : {
+            "format" : "int64",
+            "type" : "integer"
+          },
+          "withdrawn" : {
+            "description" : "탈퇴한 사용자. 이름을 가져오지 못한 경우는 false",
+            "type" : "boolean"
           }
         },
         "type" : "object"
@@ -486,6 +540,14 @@
           "isMe" : {
             "type" : "boolean"
           },
+          "nickname" : {
+            "description" : "탈퇴했거나 이름을 가져오지 못했으면 null",
+            "type" : [ "string", "null" ]
+          },
+          "profileImageUrl" : {
+            "description" : "등록하지 않았거나 이름이 null인 경우 null",
+            "type" : [ "string", "null" ]
+          },
           "rank" : {
             "format" : "int32",
             "type" : "integer"
@@ -493,6 +555,10 @@
           "userId" : {
             "format" : "int64",
             "type" : "integer"
+          },
+          "withdrawn" : {
+            "description" : "탈퇴한 사용자. 이름을 가져오지 못한 경우는 false",
+            "type" : "boolean"
           }
         },
         "type" : "object"
@@ -1173,6 +1239,113 @@
       }
     },
     "/api/v1/challenges/{challengeId}/members" : {
+      "get" : {
+        "operationId" : "getChallengeMembers",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "challengeId",
+          "required" : true,
+          "schema" : {
+            "format" : "int64",
+            "type" : "integer"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiResponseListChallengeMemberListItemResponse"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "BAD_REQUEST" : {
+                    "description" : "경로 변수 · 쿼리 값의 타입이 맞지 않는다(예: 숫자 자리에 문자)",
+                    "summary" : "BAD_REQUEST",
+                    "value" : {
+                      "errorCode" : "BAD_REQUEST",
+                      "message" : "잘못된 요청입니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "잘못된 요청"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "UNAUTHORIZED" : {
+                    "description" : "게이트웨이 인증 실패 — Authorization 토큰 없음 · 만료 · 위조",
+                    "summary" : "UNAUTHORIZED",
+                    "value" : {
+                      "errorCode" : "UNAUTHORIZED",
+                      "message" : "인증이 필요합니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "인증 실패"
+          },
+          "403" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "NOT_CHALLENGE_MEMBER" : {
+                    "summary" : "NOT_CHALLENGE_MEMBER",
+                    "value" : {
+                      "errorCode" : "NOT_CHALLENGE_MEMBER",
+                      "message" : "챌린지 멤버가 아닙니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "권한 없음"
+          },
+          "404" : {
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "CHALLENGE_NOT_FOUND" : {
+                    "summary" : "CHALLENGE_NOT_FOUND",
+                    "value" : {
+                      "errorCode" : "CHALLENGE_NOT_FOUND",
+                      "message" : "챌린지를 찾을 수 없습니다.",
+                      "success" : false
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description" : "대상 없음"
+          }
+        },
+        "tags" : [ "challenge-controller" ]
+      },
       "post" : {
         "operationId" : "joinChallenge",
         "parameters" : [ {

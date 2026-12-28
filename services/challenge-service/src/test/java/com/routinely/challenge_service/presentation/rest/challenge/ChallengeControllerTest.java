@@ -5,7 +5,7 @@ import java.io.IOException;
 import com.routinely.challenge_service.application.ChallengeCreationService;
 import com.routinely.challenge_service.application.ChallengeImageService;
 import com.routinely.challenge_service.application.ChallengeLeaveService;
-import com.routinely.challenge_service.application.ChallengeRankingService;
+import com.routinely.challenge_service.application.ChallengeProfileQueryService;
 import com.routinely.challenge_service.application.ChallengeService;
 import com.routinely.core.exception.BusinessException;
 import com.routinely.core.exception.ErrorCode;
@@ -24,11 +24,11 @@ class ChallengeControllerTest {
 
     private final ChallengeService challengeService = mock(ChallengeService.class);
     private final ChallengeCreationService challengeCreationService = mock(ChallengeCreationService.class);
-    private final ChallengeRankingService challengeRankingService = mock(ChallengeRankingService.class);
+    private final ChallengeProfileQueryService challengeProfileQueryService = mock(ChallengeProfileQueryService.class);
     private final ChallengeImageService challengeImageService = mock(ChallengeImageService.class);
     private final ChallengeLeaveService challengeLeaveService = mock(ChallengeLeaveService.class);
     private final ChallengeController controller = new ChallengeController(challengeService, challengeCreationService,
-            challengeRankingService, challengeImageService, challengeLeaveService);
+            challengeProfileQueryService, challengeImageService, challengeLeaveService);
 
     @Test
     @DisplayName("대표이미지업로드_파일이없으면_EMPTY_FILE예외를던지고_서비스를호출하지않는다")

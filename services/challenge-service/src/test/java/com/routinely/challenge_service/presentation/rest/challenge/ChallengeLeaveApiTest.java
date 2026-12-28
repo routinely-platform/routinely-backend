@@ -11,7 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.routinely.challenge_service.application.ChallengeCreationService;
 import com.routinely.challenge_service.application.ChallengeImageService;
 import com.routinely.challenge_service.application.ChallengeLeaveService;
-import com.routinely.challenge_service.application.ChallengeRankingService;
+import com.routinely.challenge_service.application.ChallengeProfileQueryService;
 import com.routinely.challenge_service.application.ChallengeService;
 import com.routinely.core.exception.BusinessException;
 import com.routinely.core.exception.ErrorCode;
@@ -37,7 +37,7 @@ class ChallengeLeaveApiTest {
     @Autowired MockMvc mvc;
     @MockitoBean ChallengeService challengeService;
     @MockitoBean ChallengeCreationService challengeCreationService;
-    @MockitoBean ChallengeRankingService challengeRankingService;
+    @MockitoBean ChallengeProfileQueryService challengeProfileQueryService;
     @MockitoBean ChallengeImageService challengeImageService;
     @MockitoBean ChallengeLeaveService challengeLeaveService;
 

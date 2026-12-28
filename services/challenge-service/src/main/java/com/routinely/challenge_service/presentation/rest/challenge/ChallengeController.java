@@ -3,12 +3,13 @@ package com.routinely.challenge_service.presentation.rest.challenge;
 import com.routinely.challenge_service.application.ChallengeCreationService;
 import com.routinely.challenge_service.application.ChallengeImageService;
 import com.routinely.challenge_service.application.ChallengeLeaveService;
-import com.routinely.challenge_service.application.ChallengeRankingService;
+import com.routinely.challenge_service.application.ChallengeProfileQueryService;
 import com.routinely.challenge_service.application.ChallengeService;
 import com.routinely.challenge_service.application.dto.ChallengeImageUploadCommand;
 import com.routinely.challenge_service.application.dto.ChallengeListResult;
 import com.routinely.challenge_service.application.dto.ChallengeMemberResult;
-import com.routinely.challenge_service.application.dto.ChallengeRankingResult;
+import com.routinely.challenge_service.application.dto.ChallengeMembersView;
+import com.routinely.challenge_service.application.dto.ChallengeRankingView;
 import com.routinely.challenge_service.application.dto.ChallengeResult;
 import com.routinely.challenge_service.domain.challenge.ChallengeSearchCondition;
 import com.routinely.challenge_service.domain.challenge.MyChallengeSearchCondition;
@@ -17,6 +18,7 @@ import com.routinely.challenge_service.presentation.rest.challenge.dto.request.L
 import com.routinely.challenge_service.presentation.rest.challenge.dto.request.UpdateChallengeRequest;
 import com.routinely.challenge_service.presentation.rest.challenge.dto.response.ChallengeDetailResponse;
 import com.routinely.challenge_service.presentation.rest.challenge.dto.response.ChallengeListResponse;
+import com.routinely.challenge_service.presentation.rest.challenge.dto.response.ChallengeMemberListItemResponse;
 import com.routinely.challenge_service.presentation.rest.challenge.dto.response.ChallengeMemberResponse;
 import com.routinely.challenge_service.presentation.rest.challenge.dto.response.ChallengeRankingResponse;
 import com.routinely.challenge_service.presentation.rest.challenge.dto.response.ChallengeResponse;
@@ -58,18 +60,18 @@ public class ChallengeController {
 
     private final ChallengeService challengeService;
     private final ChallengeCreationService challengeCreationService;
-    private final ChallengeRankingService challengeRankingService;
+    private final ChallengeProfileQueryService challengeProfileQueryService;
     private final ChallengeImageService challengeImageService;
     private final ChallengeLeaveService challengeLeaveService;
 
     public ChallengeController(ChallengeService challengeService,
                                ChallengeCreationService challengeCreationService,
-                               ChallengeRankingService challengeRankingService,
+                               ChallengeProfileQueryService challengeProfileQueryService,
                                ChallengeImageService challengeImageService,
                                ChallengeLeaveService challengeLeaveService) {
         this.challengeService = challengeService;
         this.challengeCreationService = challengeCreationService;
-        this.challengeRankingService = challengeRankingService;
+        this.challengeProfileQueryService = challengeProfileQueryService;
         this.challengeImageService = challengeImageService;
         this.challengeLeaveService = challengeLeaveService;
     }
@@ -162,8 +164,19 @@ public class ChallengeController {
             @RequestParam(defaultValue = "" + ChallengeQueryParser.DEFAULT_RANKING_LIMIT) String limit) {
 
         int parsedLimit = ChallengeQueryParser.rankingLimit(limit);
-        ChallengeRankingResult result = challengeRankingService.getRanking(id, userId, parsedLimit);
+        ChallengeRankingView result = challengeProfileQueryService.getRanking(id, userId, parsedLimit);
         return ResponseEntity.ok(ApiResponse.ok("챌린지 랭킹이 조회되었습니다.", ChallengeRankingResponse.from(result)));
+    }
+
+    @GetMapping("/{challengeId}/members")
+    @ApiErrorCode(ErrorCode.CHALLENGE_NOT_FOUND)
+    @ApiErrorCode(ErrorCode.NOT_CHALLENGE_MEMBER)
+    public ResponseEntity<ApiResponse<List<ChallengeMemberListItemResponse>>> getChallengeMembers(
+            @RequestHeader(HeaderConstants.USER_ID) Long userId,
+            @PathVariable Long challengeId) {
+
+        ChallengeMembersView view = challengeProfileQueryService.getMembers(challengeId, userId);
+        return ResponseEntity.ok(ApiResponse.ok("멤버 목록이 조회되었습니다.", ChallengeMemberListItemResponse.from(view)));
     }
 
     @PostMapping("/{challengeId}/members")
