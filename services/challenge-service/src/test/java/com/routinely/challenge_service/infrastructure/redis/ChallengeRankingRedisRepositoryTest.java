@@ -16,7 +16,7 @@ class ChallengeRankingRedisRepositoryTest {
         var zset = (ZSetOperations<String, String>) mock(ZSetOperations.class);
         when(redis.opsForZSet()).thenReturn(zset);
         when(zset.count("ranking:7", Math.nextUp(150.0), Double.POSITIVE_INFINITY)).thenReturn(2L);
-        var repository = new ChallengeRankingRedisRepository(redis);
+        var repository = new ChallengeRankingRedisRepository(mock(StringRedisTemplate.class), redis);
         repository.findByScoreGreaterThanOrEqualWithScores(7L, 150);
         assertThat(repository.countGreaterThanScore(7L, 150)).isEqualTo(2);
         verify(zset).rangeByScoreWithScores("ranking:7", 150, Double.POSITIVE_INFINITY);

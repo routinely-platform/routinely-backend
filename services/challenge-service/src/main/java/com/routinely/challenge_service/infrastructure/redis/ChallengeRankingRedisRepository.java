@@ -1,5 +1,7 @@
 package com.routinely.challenge_service.infrastructure.redis;
 
+import com.routinely.challenge_service.infrastructure.config.RankingReadRedisConfig;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ZSetOperations.TypedTuple;
 import org.springframework.stereotype.Repository;
@@ -22,9 +24,14 @@ public class ChallengeRankingRedisRepository {
     private static final String KEY_PREFIX = "ranking:";
 
     private final StringRedisTemplate redisTemplate;
+    /** 조회 전용 — 빨리 포기하고 DB로 내려가도록 타임아웃이 짧다(#153). 반영 · 삭제는 기본 연결을 쓴다. */
+    private final StringRedisTemplate readRedisTemplate;
 
-    public ChallengeRankingRedisRepository(StringRedisTemplate redisTemplate) {
+    public ChallengeRankingRedisRepository(
+            StringRedisTemplate redisTemplate,
+            @Qualifier(RankingReadRedisConfig.RANKING_READ_REDIS_TEMPLATE) StringRedisTemplate readRedisTemplate) {
         this.redisTemplate = redisTemplate;
+        this.readRedisTemplate = readRedisTemplate;
     }
 
     /** 인정 횟수을 절대값으로 갱신한다 (ZADD). */
@@ -44,7 +51,7 @@ public class ChallengeRankingRedisRepository {
 
     /** 인정 횟수 내림차순 상위 {@code limit}명을 점수와 함께 조회한다 (ZREVRANGE WITHSCORES). */
     public Set<TypedTuple<String>> findTopWithScores(Long challengeId, int limit) {
-        return redisTemplate.opsForZSet()
+        return readRedisTemplate.opsForZSet()
                 .reverseRangeWithScores(key(challengeId), 0, limit - 1L);
     }
 
@@ -53,12 +60,12 @@ public class ChallengeRankingRedisRepository {
      * application layer에서 {@code acceptedCount DESC, lastCompletedAt ASC, userId ASC}로 수행한다.
      */
     public Set<TypedTuple<String>> findByScoreGreaterThanOrEqualWithScores(Long challengeId, double min) {
-        return redisTemplate.opsForZSet().rangeByScoreWithScores(key(challengeId), min, Double.POSITIVE_INFINITY);
+        return readRedisTemplate.opsForZSet().rangeByScoreWithScores(key(challengeId), min, Double.POSITIVE_INFINITY);
     }
 
     /** 해당 사용자의 점수 (ZSCORE). 미등록 시 {@code null}. */
     public Double findScore(Long challengeId, Long userId) {
-        return redisTemplate.opsForZSet().score(key(challengeId), String.valueOf(userId));
+        return readRedisTemplate.opsForZSet().score(key(challengeId), String.valueOf(userId));
     }
 
     /**
@@ -66,14 +73,14 @@ public class ChallengeRankingRedisRepository {
      * Redis ZCOUNT는 inclusive range라 다음 표현 가능한 double 값을 하한으로 사용해 동점을 제외한다.
      */
     public long countGreaterThanScore(Long challengeId, double acceptedCount) {
-        Long count = redisTemplate.opsForZSet()
+        Long count = readRedisTemplate.opsForZSet()
                 .count(key(challengeId), Math.nextUp(acceptedCount), Double.POSITIVE_INFINITY);
         return count != null ? count : 0L;
     }
 
     /** 랭킹에 등록된 전체 멤버 수 (ZCARD). */
     public long countMembers(Long challengeId) {
-        Long count = redisTemplate.opsForZSet().zCard(key(challengeId));
+        Long count = readRedisTemplate.opsForZSet().zCard(key(challengeId));
         return count != null ? count : 0L;
     }
 
