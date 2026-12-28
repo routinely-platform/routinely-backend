@@ -22,6 +22,8 @@ spring:
       channels:
         routine-service:
           address: "static://${ROUTINE_SERVICE_HOST:localhost}:${ROUTINE_SERVICE_GRPC_PORT:9082}"
+        user-service:
+          address: "static://${USER_SERVICE_HOST:localhost}:${USER_SERVICE_GRPC_PORT:9081}"
 
 gateway:
   secret: ${GATEWAY_SECRET:local-secret}
