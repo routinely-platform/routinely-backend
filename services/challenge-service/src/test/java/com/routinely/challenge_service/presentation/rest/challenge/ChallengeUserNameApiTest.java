@@ -20,6 +20,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.cloud.client.circuitbreaker.CircuitBreakerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -45,6 +46,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
@@ -111,6 +113,7 @@ class ChallengeUserNameApiTest {
     @Autowired ChallengeMemberRepository members;
     @Autowired ChallengeMemberSummaryRepository summaries;
     @Autowired CircuitBreakerRegistry circuitBreakers;
+    @Autowired CircuitBreakerFactory<?, ?> circuitBreakerFactory;
     @Autowired ChallengeProfileQueryService profileQueryService;
     @Autowired PlatformTransactionManager transactionManager;
     @Autowired JdbcTemplate jdbc;
@@ -299,6 +302,24 @@ class ChallengeUserNameApiTest {
                 assertThat(future.get()).isLessThan(GATEWAY_LIMIT);
             }
         }
+    }
+
+    @Test
+    @DisplayName("200ms에 포기한 랭킹 Redis 조회는 취소된다. 뒤에 남아 스레드를 쥐지 않는다")
+    void rankingRedisRead_timedOut_isCancelled() throws Exception {
+        CountDownLatch interrupted = new CountDownLatch(1);
+
+        String result = circuitBreakerFactory.create(RANKING_REDIS_CIRCUIT_BREAKER).run(() -> {
+            try {
+                Thread.sleep(GATEWAY_LIMIT);
+            } catch (InterruptedException e) {
+                interrupted.countDown();
+            }
+            return "redis";
+        }, cause -> "db");
+
+        assertThat(result).isEqualTo("db");
+        assertThat(interrupted.await(1, TimeUnit.SECONDS)).isTrue();
     }
 
     @Test

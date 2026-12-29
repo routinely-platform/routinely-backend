@@ -34,7 +34,7 @@ class ChallengeRankingRedisRepositoryTest {
     private final CircuitBreakerRegistry circuitBreakers = CircuitBreakerRegistry.of(CircuitBreakerConfig.custom()
             .slidingWindowSize(10).minimumNumberOfCalls(5).permittedNumberOfCallsInHalfOpenState(3).build());
     private final TimeLimiterRegistry timeLimiters = TimeLimiterRegistry.of(TimeLimiterConfig.custom()
-            .timeoutDuration(Duration.ofMillis(200)).cancelRunningFuture(false).build());
+            .timeoutDuration(Duration.ofMillis(200)).build());
 
     private final StringRedisTemplate defaultRedis = mock(StringRedisTemplate.class);
     @SuppressWarnings("unchecked")
