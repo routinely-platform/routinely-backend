@@ -14,10 +14,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.routinely.challenge_service.application.ChallengeCreationService;
 import com.routinely.challenge_service.application.ChallengeImageService;
 import com.routinely.challenge_service.application.ChallengeLeaveService;
-import com.routinely.challenge_service.application.ChallengeRankingService;
+import com.routinely.challenge_service.application.ChallengeProfileQueryService;
 import com.routinely.challenge_service.application.ChallengeService;
 import com.routinely.challenge_service.application.dto.ChallengeListResult;
 import com.routinely.challenge_service.application.dto.ChallengeRankingResult;
+import com.routinely.challenge_service.application.dto.ChallengeRankingView;
 import com.routinely.challenge_service.domain.challenge.ChallengeLifecycleStatus;
 import com.routinely.challenge_service.domain.challenge.ChallengeSearchCondition;
 import com.routinely.challenge_service.domain.challenge.ChallengeSort;
@@ -27,6 +28,7 @@ import com.routinely.core.exception.BusinessException;
 import com.routinely.core.exception.ErrorCode;
 import com.routinely.web.handler.GlobalExceptionHandler;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -56,7 +58,7 @@ class ChallengeQueryApiTest {
     @Autowired MockMvc mvc;
     @MockitoBean ChallengeService challengeService;
     @MockitoBean ChallengeCreationService challengeCreationService;
-    @MockitoBean ChallengeRankingService challengeRankingService;
+    @MockitoBean ChallengeProfileQueryService challengeProfileQueryService;
     @MockitoBean ChallengeImageService challengeImageService;
     @MockitoBean ChallengeLeaveService challengeLeaveService;
 
@@ -64,8 +66,8 @@ class ChallengeQueryApiTest {
     void stubs() {
         when(challengeService.getPublicChallenges(any(), any(), any())).thenReturn(EMPTY_PAGE);
         when(challengeService.getMyJoinedChallenges(any(), any(), any())).thenReturn(EMPTY_PAGE);
-        when(challengeRankingService.getRanking(any(), any(), anyInt())).thenReturn(new ChallengeRankingResult(
-                List.of(), new ChallengeRankingResult.Entry(1, 100L, 0, true), 1));
+        when(challengeProfileQueryService.getRanking(any(), any(), anyInt())).thenReturn(new ChallengeRankingView(new ChallengeRankingResult(
+                List.of(), new ChallengeRankingResult.Entry(1, 100L, 0, true), 1), Map.of()));
     }
 
     private static MockHttpServletRequestBuilder list() {
@@ -86,7 +88,7 @@ class ChallengeQueryApiTest {
                 .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
                 .andExpect(jsonPath("$.message").value(message))
                 .andExpect(jsonPath("$.data").doesNotExist());
-        verifyNoInteractions(challengeService, challengeRankingService);
+        verifyNoInteractions(challengeService, challengeProfileQueryService);
     }
 
     private ChallengeSearchCondition publicCondition() {
@@ -233,9 +235,9 @@ class ChallengeQueryApiTest {
     void rankingLimit_defaults() throws Exception {
         mvc.perform(ranking()).andExpect(status().isOk());
         mvc.perform(ranking().param("limit", "")).andExpect(status().isOk());
-        verify(challengeRankingService, org.mockito.Mockito.times(2)).getRanking(10L, 100L, 3);
+        verify(challengeProfileQueryService, org.mockito.Mockito.times(2)).getRanking(10L, 100L, 3);
         mvc.perform(ranking().param("limit", " 200 ")).andExpect(status().isOk());
-        verify(challengeRankingService).getRanking(10L, 100L, 200);
+        verify(challengeProfileQueryService).getRanking(10L, 100L, 200);
     }
 
     @ParameterizedTest(name = "limit=\"{0}\" → {1}")
@@ -255,7 +257,7 @@ class ChallengeQueryApiTest {
     void ranking_headersAndPrefixes_ignored() throws Exception {
         mvc.perform(ranking().header("Limit", "5").param("!limit", "4").param("_limit", "1").param("limit[0]", "5"))
                 .andExpect(status().isOk());
-        verify(challengeRankingService).getRanking(10L, 100L, 3);
+        verify(challengeProfileQueryService).getRanking(10L, 100L, 3);
     }
 
     @Test

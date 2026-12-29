@@ -1,4 +1,8 @@
 spring:
+  grpc:
+    server:
+      # 로컬 인스턴스/병렬 테스트와의 포트 충돌을 피하기 위해 랜덤 포트로 바인딩한다.
+      port: 0
   datasource:
     url: jdbc:tc:postgresql:17-alpine:///user_db
     driver-class-name: org.testcontainers.jdbc.ContainerDatabaseDriver

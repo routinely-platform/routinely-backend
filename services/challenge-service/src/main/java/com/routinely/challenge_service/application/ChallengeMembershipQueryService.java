@@ -1,8 +1,10 @@
 package com.routinely.challenge_service.application;
 
 import static com.routinely.core.exception.ErrorCode.CHALLENGE_NOT_FOUND;
+import static com.routinely.core.exception.ErrorCode.NOT_CHALLENGE_MEMBER;
 
 import com.routinely.challenge_service.application.dto.ChallengeContextResult;
+import com.routinely.challenge_service.application.dto.ChallengeMemberResult;
 import com.routinely.challenge_service.application.dto.MembershipCheckResult;
 import com.routinely.challenge_service.domain.challenge.Challenge;
 import com.routinely.challenge_service.domain.challenge.ChallengeRepository;
@@ -11,6 +13,8 @@ import com.routinely.challenge_service.domain.member.MembershipStatus;
 import com.routinely.core.exception.BusinessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.util.List;
 
 @Service
 @Transactional(readOnly = true)
@@ -48,5 +52,23 @@ public class ChallengeMembershipQueryService {
                 .isPresent();
 
         return new ChallengeContextResult(challenge.getStatus(), memberActive);
+    }
+
+    /**
+     * 활성 멤버 목록을 참여순으로 돌려준다(#153). 챌린지 상태와 무관하게 활성 멤버만 볼 수 있다.
+     * 순서가 자동 승계({@code joinedAt ASC, id ASC})와 같아, 방장을 뺀 첫 사람이 다음 승계 대상이다.
+     */
+    public List<ChallengeMemberResult> getActiveMembers(Long challengeId, Long requestUserId) {
+        if (!challengeRepository.existsById(challengeId)) {
+            throw new BusinessException(CHALLENGE_NOT_FOUND);
+        }
+        List<ChallengeMemberResult> members = challengeMemberRepository
+                .findAllByChallengeIdAndStatusOrderByJoinedAtAscIdAsc(challengeId, MembershipStatus.ACTIVE).stream()
+                .map(ChallengeMemberResult::from)
+                .toList();
+        if (members.stream().noneMatch(member -> member.userId().equals(requestUserId))) {
+            throw new BusinessException(NOT_CHALLENGE_MEMBER);
+        }
+        return members;
     }
 }

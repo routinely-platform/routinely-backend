@@ -513,7 +513,12 @@ public class ApiResponse<T> {
 <!-- V2: DELETE /api/v1/challenges/{challengeId}/members/{userId} — 멤버 강제 퇴장(kick)은 ADR-0031 기준 후속 범위에서 구현 -->
 
 #### `GET /api/v1/challenges/{challengeId}/members` — 멤버 목록 조회
-- Auth: ✅
+- Auth: ✅ 활성 멤버만 조회 — 아니면 `403 NOT_CHALLENGE_MEMBER`
+- 필드 · 오류 응답: Swagger UI의 `challenge-service` 명세 · 스냅샷 [`docs/api/openapi/challenge-service.json`](../api/openapi/challenge-service.json)
+- **활성 멤버만** 돌려준다. 나갔거나 강퇴된 멤버는 빠지고, `status`는 항상 `ACTIVE`다(ADR-0042 §2.5)
+- 시작 전 · 진행 중 · 종료된 챌린지에서 모두 조회된다. 없거나 하드 삭제된 챌린지는 `404 CHALLENGE_NOT_FOUND`
+- 정렬: `joinedAt` 오름차순, 같으면 멤버 행 `id` 오름차순 — 자동 승계와 같은 순서라 방장을 뺀 첫 사람이 다음 승계 대상이다
+- 이름이 비는 경우: 아래 **사용자 이름 필드**
 
 **Response** `200`
 ```json
@@ -524,13 +529,25 @@ public class ApiResponse<T> {
     {
       "userId": 1,
       "nickname": "김루틴",
+      "profileImageUrl": "https://cdn.example.com/profile/1.png",
+      "withdrawn": false,
       "role": "LEADER",
       "status": "ACTIVE",
-      "joinedAt": "2025-01-15T10:00:00Z"
+      "joinedAt": "2025-01-15T10:00:00"
     }
   ]
 }
 ```
+
+**사용자 이름 필드** (#153) — 멤버 목록과 랭킹(`rankings` · `myRanking`)이 함께 쓴다
+
+| 상황 | `nickname` | `profileImageUrl` | `withdrawn` |
+|---|---|---|---|
+| 활성 사용자 | 닉네임 | URL, 등록하지 않았으면 `null` | `false` |
+| 탈퇴한 사용자 — 화면은 "탈퇴한 사용자"로 표시 | `null` | `null` | `true` |
+| 이름을 가져오지 못함(user-service 장애 · 없는 사용자) | `null` | `null` | `false` |
+
+> user-service가 죽거나 느려도 두 API는 `200`이고 이름만 빈다. `userId` · 역할 · 점수는 그대로라 이름이 비어 있어도 `userId`로 방장을 지목할 수 있다.
 
 ---
 
@@ -542,6 +559,7 @@ public class ApiResponse<T> {
 
 - Query: `limit`(기본 3, 1~200). 빈 값은 기본값
 - 성공 응답: `200` — 전체 순위(`rankings`)와 내 순위(`myRanking`), 멤버 수(`totalMembers`)
+- `rankings` · `myRanking`에 `nickname` · `profileImageUrl` · `withdrawn`이 붙는다(#153). 의미는 멤버 목록의 **사용자 이름 필드**와 같다
 
 **쿼리 오류 문구**(#225) — `400 VALIDATION_FAILED`, 최상위 `message`
 - "limit는 숫자여야 합니다." · "limit은 1 이상이어야 합니다." · "limit은 200 이하여야 합니다." · "limit는 필수입니다."(공백뿐)
